@@ -4,7 +4,6 @@ Runs before Flask starts:
   1. Auto-installs packages that may not persist across Replit restarts
 """
 
-import os
 import subprocess
 import sys
 
@@ -15,7 +14,7 @@ def ensure_packages() -> None:
     Checks via import first — only installs if actually missing.
     """
     packages = {
-        "duckduckgo_search": "duckduckgo-search",
+        "ddgs": "ddgs>=9,<10",
     }
 
     for import_name, pip_name in packages.items():

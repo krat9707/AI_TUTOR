@@ -52,7 +52,6 @@ body{font-family:'DM Sans',sans-serif;background:var(--white);color:var(--black)
   box-sizing:border-box;
 }
 .tab-bar::-webkit-scrollbar{display:none}
-#tab-slider{display:none}
 /* Full-width border below tab bar */
 .tab-bar-wrap{
   background:var(--white);

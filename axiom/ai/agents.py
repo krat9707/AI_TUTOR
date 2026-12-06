@@ -2,9 +2,12 @@
 Axiom — Study Agents
 """
 
-import os
-import yaml
+from pathlib import Path
 from typing import Any, List
+
+import yaml
+
+from .providers import DEFAULT_MODEL_NAME, get_api_key, get_base_url
 
 
 def _detect_framework() -> str:
@@ -37,7 +40,7 @@ class StudyAgents:
         learning_goal: str,
         time_available: str,
         learning_style: str,
-        model_name: str = "llama-3.3-70b-versatile",
+        model_name: str = DEFAULT_MODEL_NAME,
         provider: str = "groq",
     ) -> None:
         self.topic = topic
@@ -48,67 +51,58 @@ class StudyAgents:
         self.learning_style = learning_style
         self.model_name = model_name
         self.provider = provider
-        self._cfg = self._load_config()
-        self._system_prompt: str = ""
+        self.config = self._load_config()
 
     def _load_config(self) -> dict:
-        base = os.path.dirname(os.path.abspath(__file__))
-        path = os.path.join(base, "prompts.yaml")
-        with open(path, "r") as f:
+        with Path(__file__).with_name("prompts.yaml").open(encoding="utf-8") as f:
             return yaml.safe_load(f)
 
     def _persona(self, key: str) -> str:
-        return str(self._cfg.get("personas", {}).get(key, {}).get("system_prompt", ""))
+        return str(self.config.get("personas", {}).get(key, {}).get("system_prompt", ""))
 
     def _style_info(self) -> dict:
-        return dict(self._cfg.get("learning_styles", {}).get(self.learning_style, {}))
+        return dict(self.config.get("learning_styles", {}).get(self.learning_style, {}))
 
     def _get_model(self, temperature: float = 0.7) -> Any:
-        from providers import get_api_key, PROVIDERS
-        provider_cfg = PROVIDERS.get(self.provider, {})
-        base_url = provider_cfg.get("base_url", "")
-        api_key  = get_api_key(self.provider)
+        if self.provider == "groq":
+            if FRAMEWORK == "agno":
+                from agno.models.groq import Groq
+            else:
+                from phi.model.groq import Groq
+            return Groq(id=self.model_name, temperature=temperature)
 
         if FRAMEWORK == "agno":
-            if self.provider == "groq":
-                from agno.models.groq import Groq  # type: ignore[import]
-                return Groq(id=self.model_name, temperature=temperature)
-            from agno.models.openai import OpenAIChat  # type: ignore[import]
-            if base_url and api_key:
-                return OpenAIChat(id=self.model_name, api_key=api_key,
-                                  base_url=base_url, temperature=temperature)
-            return OpenAIChat(id=self.model_name, temperature=temperature)
+            from agno.models.openai import OpenAIChat
         else:
-            if self.provider == "groq":
-                from phi.model.groq import Groq  # type: ignore[import]
-                return Groq(id=self.model_name, temperature=temperature)
-            from phi.model.openai import OpenAIChat  # type: ignore[import]
-            if base_url and api_key:
-                return OpenAIChat(id=self.model_name, api_key=api_key,
-                                  base_url=base_url, temperature=temperature)
-            return OpenAIChat(id=self.model_name, temperature=temperature)
+            from phi.model.openai import OpenAIChat
+
+        base_url = get_base_url(self.provider)
+        api_key = get_api_key(self.provider)
+        if base_url and api_key:
+            return OpenAIChat(id=self.model_name, api_key=api_key,
+                              base_url=base_url, temperature=temperature)
+        if self.provider == "cloudflare":
+            raise ValueError("Configure the Cloudflare account ID and Workers AI API token.")
+        return OpenAIChat(id=self.model_name, temperature=temperature)
 
     def _get_search_tools(self) -> List[Any]:
-        try:
-            if FRAMEWORK == "agno":
-                from agno.tools.duckduckgo import DuckDuckGoTools  # type: ignore[import]
-                return [DuckDuckGoTools()]
-            from phi.tools.duckduckgo import DuckDuckGo  # type: ignore[import]
-            return [DuckDuckGo()]
-        except ImportError:
-            print("⚠️  DuckDuckGo not available")
+        if FRAMEWORK != "agno":
             return []
+        try:
+            from agno.tools.websearch import WebSearchTools
 
-    def _is_native_openai(self) -> bool:
-        return self.provider == "openai"
+            return [WebSearchTools(backend="auto")]
+        except ImportError:
+            print("⚠️  Web search is unavailable. Install ddgs to enable it.")
+            return []
 
     def _direct_chat(self, system_prompt: str, user_prompt: str, temperature: float = 0.7) -> str:
         """Bypass agno entirely — call API directly with role:system, not role:developer."""
-        from providers import get_api_key, PROVIDERS
         from openai import OpenAI
-        cfg      = PROVIDERS.get(self.provider, {})
         api_key  = get_api_key(self.provider)
-        base_url = cfg.get("base_url", "")
+        base_url = get_base_url(self.provider)
+        if self.provider == "cloudflare" and not (base_url and api_key):
+            raise ValueError("Configure the Cloudflare account ID and Workers AI API token.")
         client   = OpenAI(api_key=api_key, base_url=base_url)
         resp = client.chat.completions.create(
             model=self.model_name,
@@ -120,29 +114,26 @@ class StudyAgents:
         )
         return resp.choices[0].message.content or ""
 
-    def _make_agent(self, system_prompt: str, temperature: float = 0.7, use_search: bool = False) -> Any:
+    def _make_agent(self, system_prompt: str, temperature: float = 0.7, use_search: bool = False) -> tuple[Any, str]:
         model = self._get_model(temperature)
         tools = self._get_search_tools() if use_search else []
-        # Always store so _run_agent can use _direct_chat for non-OpenAI providers
-        self._system_prompt = system_prompt
 
         if FRAMEWORK == "agno":
             from agno.agent import Agent  # type: ignore[import]
             kwargs: dict = dict(model=model, instructions=system_prompt, markdown=True)
             if tools:
                 kwargs["tools"] = tools
-            return Agent(**kwargs)
         else:
             from phi.agent import Agent  # type: ignore[import]
             kwargs = dict(model=model, system_prompt=system_prompt)
             if tools:
                 kwargs["tools"] = tools
                 kwargs["show_tool_calls"] = False
-            return Agent(**kwargs)
+        return Agent(**kwargs), system_prompt
 
     # ── Agent factories ──────────────────────────────────────────────────────
 
-    def tutor_agent(self) -> Any:
+    def tutor_agent(self) -> tuple[Any, str]:
         style = self._style_info()
         prompt = (
             f"{self._persona('tutor_agent')}\n\n"
@@ -153,7 +144,7 @@ class StudyAgents:
         )
         return self._make_agent(prompt, temperature=0.7)
 
-    def rag_tutor_agent(self) -> Any:
+    def rag_tutor_agent(self) -> tuple[Any, str]:
         prompt = (
             f"{self._persona('tutor_agent')}\n\n"
             "You are answering questions grounded STRICTLY in the student's uploaded documents.\n\n"
@@ -169,7 +160,7 @@ class StudyAgents:
         )
         return self._make_agent(prompt, temperature=0.4)
 
-    def summarizer_agent(self) -> Any:
+    def summarizer_agent(self) -> tuple[Any, str]:
         prompt = (
             f"{self._persona('summarizer')}\n\n"
             f"You are creating a summary for a student studying: {self.topic}\n\n"
@@ -179,7 +170,7 @@ class StudyAgents:
         )
         return self._make_agent(prompt, temperature=0.5)
 
-    def notes_agent(self) -> Any:
+    def notes_agent(self) -> tuple[Any, str]:
         prompt = (
             f"{self._persona('notes_agent')}\n\n"
             f"You are generating structured study notes for: {self.topic}\n\n"
@@ -189,7 +180,7 @@ class StudyAgents:
         )
         return self._make_agent(prompt, temperature=0.5)
 
-    def quiz_generator_agent(self) -> Any:
+    def quiz_generator_agent(self) -> tuple[Any, str]:
         prompt = (
             f"{self._persona('quiz_generator')}\n\n"
             f"You are generating quiz questions about: {self.topic}\n\n"
@@ -198,7 +189,7 @@ class StudyAgents:
         )
         return self._make_agent(prompt, temperature=0.6)
 
-    def roadmap_creator_agent(self) -> Any:
+    def roadmap_creator_agent(self) -> tuple[Any, str]:
         prompt = (
             f"{self._persona('roadmap_creator')}\n\n"
             f"You are creating a learning roadmap for: {self.topic}\n\n"
@@ -209,7 +200,7 @@ class StudyAgents:
         )
         return self._make_agent(prompt, temperature=0.6)
 
-    def student_analyzer_agent(self) -> Any:
+    def student_analyzer_agent(self) -> tuple[Any, str]:
         prompt = (
             f"{self._persona('student_analyzer')}\n\n"
             f"You are analysing a student who wants to learn: {self.topic}\n\n"
@@ -221,7 +212,7 @@ class StudyAgents:
         )
         return self._make_agent(prompt, temperature=0.3)
 
-    def resource_finder_agent(self) -> Any:
+    def resource_finder_agent(self) -> tuple[Any, str]:
         prompt = (
             f"{self._persona('resource_finder')}\n\n"
             f"You are finding learning resources for: {self.topic}\n\n"

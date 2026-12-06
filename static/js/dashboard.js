@@ -12,8 +12,8 @@ async function initModelToggle() {
   try {
     const data = await fetch('/api/user/models').then(r => r.json());
     if (!data.ok) return;
-    const activeId = window.STUDYAI_PREF_MODEL || '';
-    const active = data.models.find(m => m.id === activeId)
+    const activeId = window.AXIOM_PREF_MODEL || window.STUDYAI_PREF_MODEL || '';
+    const active = data.models.find(m => m.id === activeId && m.available)
                 || data.models.find(m => m.available)
                 || data.models[0];
     if (active) {
@@ -24,15 +24,18 @@ async function initModelToggle() {
 }
 
 async function selectModel(id, label, color) {
-  const el = document.getElementById('mt-label');
-  if (el) el.textContent = label;
   try {
     const data = await fetch('/api/user/model', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ model_id: id })
     }).then(r => r.json());
-    toast(data.ok ? `Switched to ${label}` : (data.error || 'Failed'));
+    if (data.ok) {
+      window.AXIOM_PREF_MODEL = data.model_id;
+      const el = document.getElementById('mt-label');
+      if (el) el.textContent = data.label || label;
+    }
+    toast(data.ok ? `Switched to ${data.label || label}` : (data.error || 'Failed'));
   } catch { toast('Network error'); }
 }
 
@@ -138,8 +141,9 @@ async function handleFile(file) {
   if (!sd.ok) { toast('Failed.'); hideProg(); return; }
   prog('Uploading…', 48);
   const fd = new FormData(); fd.append('file', file);
-  const ud = await fetch(`/api/session/${sd.sid}/upload_doc`, { method: 'POST', body: fd }).then(r => r.json());
-  if (!ud.ok) { toast('Upload failed.'); hideProg(); return; }
+  const ud = await fetch(`/api/session/${sd.sid}/upload_doc`, { method: 'POST', body: fd })
+    .then(r => r.json()).catch(() => null);
+  if (!ud?.ok) { toast(ud?.error || 'Upload failed.'); hideProg(); return; }
   prog(`Processed · ${ud.chunks} chunks`, 100);
   setTimeout(() => { hideProg(); location.href = `/session/${sd.sid}`; }, 500);
 }
@@ -188,19 +192,9 @@ async function doLink() {
     if (yd?.key_source === 'pool') {
       sessionStorage.setItem('pool_quota', '1');
       sessionStorage.setItem('pool_quota_url', url);
-      
-      prog('Indexing…', 85);
-      await new Promise(r => setTimeout(r, 400));
-      
-      hideProg();
-      location.href = `/session/${sd.sid}`;
-      return;
     }
-    
-    prog('Indexing…', 85);
-    await new Promise(r => setTimeout(r, 400));
-    prog('Done!', 100);
-    setTimeout(() => { hideProg(); location.href = `/session/${sd.sid}`; }, 500);
+    hideProg();
+    location.href = `/session/${sd.sid}`;
   } catch (e) { toast('Something went wrong.'); hideProg(); resetLinkBtn(); }
 }
 
@@ -582,7 +576,7 @@ async function doAudio() {
   });
   if (!sd?.ok) { toast(sd?.error || 'Failed to create session.'); hideProg(); btn.textContent = 'Transcribe & Study →'; btn.disabled = false; return; }
 
-  prog('Transcribing audio with Voxtral…', 38);
+  prog('Transcribing audio…', 38);
   try {
     const fd = new FormData();
     fd.append('audio', audioFile);
@@ -590,15 +584,13 @@ async function doAudio() {
     const res = await fetch(`/api/session/${sd.sid}/upload_audio`, { method: 'POST', body: fd });
     const ud  = await res.json();
     if (!ud.ok) {
-      toast(ud.error || 'Transcription failed. Check your Mistral API key.');
+      toast(ud.error || 'Audio transcription failed.');
       hideProg(); btn.textContent = 'Transcribe & Study →'; btn.disabled = false;
       fetch(`/api/session/${sd.sid}/delete`, { method: 'DELETE' }).catch(() => {});
       return;
     }
-    prog('Indexing…', 85);
-    await new Promise(r => setTimeout(r, 300));
-    prog('Done!', 100);
-    setTimeout(() => { hideProg(); location.href = `/session/${sd.sid}`; }, 500);
+    hideProg();
+    location.href = `/session/${sd.sid}`;
   } catch (e) {
     toast('Network error during transcription.');
     hideProg();

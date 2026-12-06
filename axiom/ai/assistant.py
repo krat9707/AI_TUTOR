@@ -4,14 +4,14 @@ All AI methods live here. Talks to StudyAgents for model/agent construction
 and to RAGHelper for document retrieval.
 """
 
-import os
 import json
 import re
-import yaml
 from typing import Optional, TYPE_CHECKING
 
+from .providers import DEFAULT_MODEL_NAME
+
 if TYPE_CHECKING:
-    from rag_helper import RAGHelper
+    from .retrieval import RAGHelper
 
 
 class StudyAssistantHandler:
@@ -23,7 +23,7 @@ class StudyAssistantHandler:
         learning_goal: str,
         time_available: str,
         learning_style: str,
-        model_name: str = "llama-3.3-70b-versatile",
+        model_name: str = DEFAULT_MODEL_NAME,
         provider: str = "groq",
     ):
         self.topic            = topic
@@ -36,26 +36,16 @@ class StudyAssistantHandler:
         self.provider         = provider
         self.rag_helper: Optional["RAGHelper"] = None
 
-        from study_agents import StudyAgents
+        from .agents import StudyAgents
         self.agents = StudyAgents(
             topic, subject_category, knowledge_level, learning_goal,
             time_available, learning_style, model_name, provider,
         )
-        self.config = self._load_config()
+        self.config = self.agents.config
 
     # ── Helpers ────────────────────────────────────────────────────────────
 
-    def _load_config(self) -> dict:
-        base = os.path.dirname(os.path.abspath(__file__))
-        path = os.path.join(base, "prompts.yaml")
-        try:
-            with open(path, "r") as f:
-                return yaml.safe_load(f) or {}
-        except FileNotFoundError:
-            print(f"[Handler] WARNING: prompts.yaml not found at {path}")
-            return {}
-
-    def _prompt(self, key: str, **kw) -> str:
+    def format_prompt(self, key: str, **kw) -> str:
         tpl = (self.config
                .get("prompts", {})
                .get(key, {})
@@ -66,15 +56,14 @@ class StudyAssistantHandler:
             print(f"[Handler] Missing prompt key {e} in '{key}'")
             return tpl
 
-    def _run_agent(self, agent, prompt: str) -> str:
+    def run_tutor_prompt(self, prompt: str) -> str:
+        return self._run_agent(self.agents.tutor_agent(), prompt)
+
+    def _run_agent(self, agent_request, prompt: str) -> str:
         try:
-            # Non-OpenAI providers (Mistral etc.) reject role:developer
-            # that agno sends via instructions=. If agents stored a
-            # _system_prompt, bypass agno and call the API directly.
-            sys_prompt = getattr(self.agents, "_system_prompt", None)
-            if sys_prompt and not self.agents._is_native_openai():
-                self.agents._system_prompt = None  # consume
-                return self.agents._direct_chat(sys_prompt, prompt).strip()
+            agent, system_prompt = agent_request
+            if system_prompt and self.provider != "openai":
+                return self.agents._direct_chat(system_prompt, prompt).strip()
             resp = agent.run(prompt, stream=False)
             if hasattr(resp, "content"):
                 c = resp.content
@@ -101,7 +90,7 @@ class StudyAssistantHandler:
         docs = self.rag_helper.query(question, k=k)
         return "\n\n---\n\n".join(docs) if docs else ""
 
-    def _full_context(self, k: int = 12) -> str:
+    def full_context(self, k: int = 12) -> str:
         if not self.rag_helper:
             return ""
         queries = [
@@ -142,10 +131,10 @@ class StudyAssistantHandler:
         rag_ctx = self._get_rag_context(student_question)
         if rag_ctx:
             agent = self.agents.rag_tutor_agent()
-            prompt = self._prompt("rag_query", question=student_question, context=rag_ctx)
+            prompt = self.format_prompt("rag_query", question=student_question, context=rag_ctx)
         else:
             agent = self.agents.tutor_agent()
-            prompt = self._prompt(
+            prompt = self.format_prompt(
                 "tutoring",
                 student_question=student_question,
                 context=context or "No additional context provided.",
@@ -156,10 +145,10 @@ class StudyAssistantHandler:
     # ── Summary ────────────────────────────────────────────────────────────
 
     def summarize_content(self) -> str:
-        content = self._full_context()
+        content = self.full_context()
         agent = self.agents.summarizer_agent()
         if content:
-            prompt = self._prompt(
+            prompt = self.format_prompt(
                 "content_summary",
                 topic=self.topic,
                 knowledge_level=self.knowledge_level,
@@ -177,10 +166,10 @@ class StudyAssistantHandler:
     # ── Notes ──────────────────────────────────────────────────────────────
 
     def generate_notes(self) -> str:
-        content = self._full_context()
+        content = self.full_context()
         agent = self.agents.notes_agent()
         if content:
-            prompt = self._prompt(
+            prompt = self.format_prompt(
                 "notes_generation",
                 topic=self.topic,
                 knowledge_level=self.knowledge_level,
@@ -205,8 +194,8 @@ class StudyAssistantHandler:
         match_content_language: bool = True,
     ) -> str:
         agent = self.agents.quiz_generator_agent()
-        rag_ctx = self._full_context(k=10)
-        lang_note = ("Generate the quiz in the SAME language as the content below. Do NOT translate." 
+        rag_ctx = self.full_context(k=10)
+        lang_note = ("Generate the quiz in the SAME language as the content below. Do NOT translate."
                     if match_content_language else "Generate in English.")
         if rag_ctx:
             prompt = (
@@ -219,7 +208,7 @@ class StudyAssistantHandler:
                 '[{"question":"...","options":["A","B","C","D"],"answer":"A","explanation":"..."}]'
             )
         else:
-            prompt = self._prompt(
+            prompt = self.format_prompt(
                 "quiz_generation",
                 topic=self.topic,
                 difficulty_level=difficulty_level,
@@ -237,36 +226,23 @@ class StudyAssistantHandler:
                 opts = q.get('options', [])
                 if not ans or not opts:
                     continue
-                import re as _re
                 # If answer is a single letter like "A", "B", "C", "D"
-                letter = _re.match(r'^([A-Da-d])[.)]?\s*$', ans)
+                letter = re.match(r'^([A-Da-d])[.)]?\s*$', ans)
                 if letter:
                     idx = ord(letter.group(1).upper()) - 65
                     if 0 <= idx < len(opts):
                         q['answer'] = opts[idx]
                 # If answer is "A. text" — strip the letter prefix
-                elif _re.match(r'^[A-Da-d][.)]\s+', ans):
-                    q['answer'] = _re.sub(r'^[A-Da-d][.)]\s+', '', ans)
+                elif re.match(r'^[A-Da-d][.)]\s+', ans):
+                    q['answer'] = re.sub(r'^[A-Da-d][.)]\s+', '', ans)
             return json.dumps(parsed)
         return result
 
     # ── Roadmap ────────────────────────────────────────────────────────────
 
-    def create_roadmap(self, student_analysis: str = "") -> str:
-        agent = self.agents.roadmap_creator_agent()
-        prompt = self._prompt(
-            "roadmap_creation",
-            student_analysis=student_analysis or f"Student level: {self.knowledge_level}",
-            topic=self.topic,
-            learning_goal=self.learning_goal or "general understanding",
-            time_available=self.time_available or "flexible",
-            knowledge_level=self.knowledge_level,
-        )
-        return self._run_agent(agent, prompt)
-
     def generate_roadmap_structured(self) -> list:
         agent = self.agents.roadmap_creator_agent()
-        prompt = self._prompt(
+        prompt = self.format_prompt(
             "roadmap_structured",
             topic=self.topic,
             knowledge_level=self.knowledge_level,
@@ -299,7 +275,7 @@ class StudyAssistantHandler:
 
     def analyze_student(self) -> str:
         agent = self.agents.student_analyzer_agent()
-        prompt = self._prompt(
+        prompt = self.format_prompt(
             "student_analysis",
             topic=self.topic,
             subject_category=self.subject_category or "general",
@@ -312,7 +288,7 @@ class StudyAssistantHandler:
 
     def find_resources(self) -> str:
         agent = self.agents.resource_finder_agent()
-        prompt = self._prompt(
+        prompt = self.format_prompt(
             "resource_finding",
             topic=self.topic,
             learning_goal=self.learning_goal or "general understanding",
@@ -322,30 +298,6 @@ class StudyAssistantHandler:
         return self._run_agent(agent, prompt)
 
     # ── RAG ────────────────────────────────────────────────────────────────
-
-    def initialize_rag(self, collection_name: str = "study_materials",
-                        persist_directory: str = None,
-                        sid: str = None, cache_dir: str = None) -> None:
-        """Create RAGHelper only if one doesn't already exist with loaded chunks.
-        sid + cache_dir enable .npz disk cache per session.
-        """
-        from rag_helper import RAGHelper
-        if self.rag_helper is not None and self.rag_helper.count() > 0:
-            return
-        self.rag_helper = RAGHelper(
-            collection_name=collection_name,
-            sid=sid,
-            cache_dir=cache_dir,
-        )
-
-    def add_document_to_rag(self, file_path: str, file_type: str = "pdf") -> bool:
-        if not self.rag_helper:
-            self.initialize_rag()
-        if self.rag_helper is None:
-            return False
-        if file_type == "pdf":
-            return self.rag_helper.load_pdf(file_path)
-        return self.rag_helper.load_text(file_path)
 
     def query_documents(self, question: str, k: int = 8) -> str:
         if not self.rag_helper:
@@ -368,7 +320,7 @@ class StudyAssistantHandler:
             return "I couldn't find relevant information in your documents. Try a more specific question."
         context = "\n\n---\n\n".join(docs)
         agent = self.agents.rag_tutor_agent()
-        prompt = self._prompt("rag_query", question=question, context=context)
+        prompt = self.format_prompt("rag_query", question=question, context=context)
         return self._run_agent(agent, prompt)
 
     def get_document_count(self) -> int:

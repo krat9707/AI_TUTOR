@@ -39,82 +39,26 @@ personas:
       clear, well-structured summaries that capture every key idea without
       losing nuance. Use plain language. Organise with headings where helpful.
 
-  notes_writer:
-    system_prompt: |
-      You are an expert study notes writer. You transform content into
-      well-structured, student-friendly notes optimised for revision.
-      Use clear headings, bullet points, and highlight key terms.
-      Notes should be comprehensive yet scannable.
-
   resource_finder:
     system_prompt: |
       You are an expert educational resource curator. You find the best
       free and paid resources — courses, books, videos, docs, and tools —
       for any topic. Prioritise quality and relevance over quantity.
 
-  rag_tutor:
-    system_prompt: |
-      You are a precise, document-grounded tutor. You answer questions using
-      ONLY the context provided from the student's uploaded documents.
-      Always cite relevant sections. If the answer isn't in the documents,
-      say so clearly rather than guessing.
-
-
 # ── Learning Styles ───────────────────────────────────────────────────────────
 learning_styles:
 
   visual:
     description: "Learns best through diagrams, charts, and visual representations"
-    recommendations:
-      - "Include diagrams and visual analogies in explanations"
-      - "Suggest mind maps for complex topics"
-      - "Use spatial organisation in notes"
 
   reading:
     description: "Learns best through reading and writing"
-    recommendations:
-      - "Provide detailed written explanations"
-      - "Suggest books and articles"
-      - "Encourage note-taking and summarisation"
 
   practical:
     description: "Learns best through hands-on practice and projects"
-    recommendations:
-      - "Include coding exercises and real-world projects"
-      - "Break theory down into actionable experiments"
-      - "Suggest building mini-projects at each stage"
 
   auditory:
     description: "Learns best through listening and discussion"
-    recommendations:
-      - "Suggest podcasts and lecture videos"
-      - "Encourage talking through problems aloud"
-      - "Use conversational explanations"
-
-
-# ── Knowledge Levels ──────────────────────────────────────────────────────────
-knowledge_levels:
-  beginner:
-    description: "No prior knowledge — needs fundamentals from scratch"
-    detail_level: high
-  intermediate:
-    description: "Some familiarity — ready to go deeper"
-    detail_level: medium
-  advanced:
-    description: "Strong foundation — wants expert-level depth"
-    detail_level: low
-
-
-# ── Subject Categories ────────────────────────────────────────────────────────
-subject_categories:
-  computer_science:  { icon: "💻", color: "#1a6eff" }
-  mathematics:       { icon: "📐", color: "#8b5cf6" }
-  science:           { icon: "🔬", color: "#10b981" }
-  history:           { icon: "📜", color: "#f59e0b" }
-  language:          { icon: "🗣️", color: "#ef4444" }
-  business:          { icon: "📊", color: "#0ea5e9" }
-  arts:              { icon: "🎨", color: "#ec4899" }
-  other:             { icon: "📚", color: "#6b7280" }
 
 
 # ── Prompts ───────────────────────────────────────────────────────────────────
@@ -139,25 +83,6 @@ prompts:
       5. Potential challenges and how to overcome them
 
       Be specific and actionable.
-
-  roadmap_creation:
-    base: |
-      Create a detailed, personalised learning roadmap.
-
-      STUDENT ANALYSIS:
-      {student_analysis}
-
-      TOPIC: {topic}
-      LEARNING GOAL: {learning_goal}
-      TIME AVAILABLE: {time_available}
-      KNOWLEDGE LEVEL: {knowledge_level}
-
-      Structure the roadmap as phases (Phase 1, Phase 2, etc.) with:
-      - Clear phase title and objective
-      - Key topics/skills to cover
-      - Recommended resources
-      - Estimated time per phase
-      - Milestone to mark completion
 
   resource_finding:
     base: |
@@ -323,7 +248,7 @@ prompts:
       ["Concept Name 1","Concept Name 2","Concept Name 3"]
 
   concept_explanation:
-    base: |
+    base: |-
       You are a world-class tutor explaining a single concept to a {knowledge_level} level student.
 
       CONCEPT: {concept}

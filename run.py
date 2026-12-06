@@ -103,7 +103,7 @@ if __name__ == "__main__":
 ║   🌐  http://localhost:{PORT:<28}                    ║
 ║   🔧  Debug mode : {str(DEBUG):<32}                  ║
 ║   🗄️  Database   : axiom.db (SQLite)                  ║
-║   🧠  RAG        : Codestral-embed (Backup: BM25)    ║
+║   🧠  RAG        : Voyage AI / BM25                 ║
 ╚══════════════════════════════════════════════════════╝
 """)
 

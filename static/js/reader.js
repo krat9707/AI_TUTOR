@@ -1,4 +1,7 @@
 'use strict';
+
+const SESSION_ID = document.body.dataset.sessionId;
+const isAudioReader = document.body.dataset.reader === 'audio';
 CustomEase.create("smooth","M0,0 C0.16,0 0.17,0.96 0.48,0.98 0.7,1 0.84,1 1,1");
 CustomEase.create("pop","M0,0 C0.12,0 0.16,1.12 0.5,1.04 0.7,1 0.84,1 1,1");
 
@@ -52,7 +55,6 @@ window.addEventListener('DOMContentLoaded',()=>{
   updateSlider();
   attachSelectionListener();
   loadAnnotations();
-  initAudioPlayer();
 
   // Lucide observer — debounced, disconnect guard
   let _ldeb;
@@ -66,87 +68,17 @@ window.addEventListener('DOMContentLoaded',()=>{
   obs.observe(document.body,{childList:true,subtree:true});
 });
 
-// ── Audio Player ───────────────────────────────────────────────────────────
-function initAudioPlayer(){
-  const audio=document.getElementById('session-audio');
-  if(!audio)return;
-
-  audio.addEventListener('timeupdate',apUpdateProgress);
-  audio.addEventListener('loadedmetadata',apUpdateProgress);
-  audio.addEventListener('ended',()=>{
-    const playIcon=document.getElementById('ap-play-icon');
-    if(playIcon){playIcon.dataset.lucide='play';lucide.createIcons();}
-  });
-  audio.addEventListener('error',()=>{
-    const bar=document.getElementById('audio-player-bar');
-    if(bar)bar.innerHTML='<span style="font-size:12px;color:var(--g4);padding:0 16px">Audio playback error.</span>';
-  });
-}
-
-function apTogglePlay(){
-  const audio=document.getElementById('session-audio');
-  const icon=document.getElementById('ap-play-icon');
-  if(!audio)return;
-  if(audio.paused){
-    audio.play().catch(()=>toast('Could not play audio'));
-    if(icon){icon.dataset.lucide='pause';lucide.createIcons();}
-  } else {
-    audio.pause();
-    if(icon){icon.dataset.lucide='play';lucide.createIcons();}
-  }
-}
-
-function apSeek(e){
-  const audio=document.getElementById('session-audio');
-  const track=document.getElementById('ap-track');
-  if(!audio||!track||!audio.duration)return;
-  const rect=track.getBoundingClientRect();
-  const pct=Math.max(0,Math.min(1,(e.clientX-rect.left)/rect.width));
-  audio.currentTime=pct*audio.duration;
-}
-
-function apToggleMute(){
-  const audio=document.getElementById('session-audio');
-  const icon=document.getElementById('ap-vol-icon');
-  if(!audio)return;
-  audio.muted=!audio.muted;
-  if(icon){
-    icon.dataset.lucide=audio.muted?'volume-x':'volume-2';
-    lucide.createIcons();
-  }
-}
-
-function apUpdateProgress(){
-  const audio=document.getElementById('session-audio');
-  const fill=document.getElementById('ap-fill');
-  const thumb=document.getElementById('ap-thumb');
-  const timeEl=document.getElementById('ap-time');
-  if(!audio)return;
-  const pct=audio.duration?audio.currentTime/audio.duration*100:0;
-  if(fill)fill.style.width=pct+'%';
-  if(thumb)thumb.style.left=pct+'%';
-  if(timeEl){
-    const cur=_fmtTime(audio.currentTime);
-    const dur=audio.duration&&isFinite(audio.duration)?_fmtTime(audio.duration):'--:--';
-    timeEl.textContent=`${cur} / ${dur}`;
-  }
-}
-
-function _fmtTime(secs){
-  if(!secs||!isFinite(secs))return '0:00';
-  const m=Math.floor(secs/60);
-  const s=Math.floor(secs%60);
-  return `${m}:${String(s).padStart(2,'0')}`;
-}
-
 // ── Text reformatter ───────────────────────────────────────────────────────
 function reformatText(){
   const el=document.getElementById('reader-body');
   if(!el)return;
 
+  // Step 1: grab raw text and run the cleanup pipeline
   let raw=el.textContent||el.innerText;
   if(!raw.trim()){el.innerHTML='<p style="color:var(--g4)">No content available.</p>';return;}
 
+  // Step 2: normalize line endings, collapse tabs → 2 spaces,
+  //         collapse runs of spaces (not newlines), collapse 3+ blank lines → 2
   raw=raw
     .replace(/\r\n/g,'\n')
     .replace(/\t/g,'  ')
@@ -155,6 +87,7 @@ function reformatText(){
     .replace(/ *\n */g,'\n')
     .trim();
 
+  // Step 3: split on double-newlines to get logical blocks (paragraphs / sections)
   const blocks=raw.split(/\n\n+/);
   let html='';
 
@@ -164,28 +97,41 @@ function reformatText(){
     const lines=trimmed.split('\n');
     const first=lines[0].trim();
 
+    // ── Fenced code block
     if(/^```/.test(first)||lines.every(l=>/^( {4}|\t)/.test(l))){
       const code=lines.map(l=>l.replace(/^```\w*/,'').replace(/```$/,'').replace(/^ {4}/,'')).join('\n').trim();
       html+=`<pre><code>${esc(code)}</code></pre>`;
+
+    // ── Email-style blockquote
     } else if(/^>/.test(first)){
       html+=`<blockquote>${lines.map(l=>inlineFmt(l.replace(/^>\s*/,''))).join('<br>')}</blockquote>`;
+
+    // ── Markdown headings
     } else if(/^#{1,3}\s/.test(first)){
       const lvl=first.match(/^(#+)/)[1].length;
       const tag=lvl===1?'h2':lvl===2?'h3':'h4';
       html+=`<${tag}>${inlineFmt(first.replace(/^#+\s/,''))}</${tag}>`;
       if(lines.length>1)html+=`<p>${inlineFmt(lines.slice(1).join(' '))}</p>`;
+
+    // ── ALL-CAPS short line → heading (e.g. "INTRODUCTION")
     } else if(lines.length===1&&first===first.toUpperCase()&&first.replace(/\s/g,'').length>3&&first.length<70&&!/[.?!,;]/.test(first)){
       html+=`<h2>${esc(first)}</h2>`;
+
+    // ── Bullet list (-, *, •)
     } else if(/^[-*•]\s/.test(first)){
       const items=lines.filter(l=>/^[-*•]\s/.test(l.trim()));
       const rest =lines.filter(l=>!/^[-*•]\s/.test(l.trim()));
       html+=`<ul>${items.map(l=>`<li>${inlineFmt(l.trim().replace(/^[-*•]\s/,''))}</li>`).join('')}</ul>`;
       if(rest.length)html+=`<p>${inlineFmt(rest.join(' '))}</p>`;
+
+    // ── Numbered list
     } else if(/^\d+[.)]\s/.test(first)){
       const items=lines.filter(l=>/^\d+[.)]\s/.test(l.trim()));
       const rest =lines.filter(l=>!/^\d+[.)]\s/.test(l.trim()));
       html+=`<ol>${items.map(l=>`<li>${inlineFmt(l.trim().replace(/^\d+[.)]\s/,''))}</li>`).join('')}</ol>`;
       if(rest.length)html+=`<p>${inlineFmt(rest.join(' '))}</p>`;
+
+    // ── key: value pair lines
     } else if(lines.every(l=>/^[\w\s\-\/]+:\s+.+/.test(l.trim()))){
       html+=lines.map(l=>{
         const colon=l.indexOf(':');
@@ -193,9 +139,14 @@ function reformatText(){
         const v=inlineFmt(l.slice(colon+1).trim());
         return `<p><strong>${k}:</strong> ${v}</p>`;
       }).join('');
+
+    // ── URL-only line → make clickable
     } else if(lines.length===1&&/^https?:\/\/\S+$/.test(first)){
       html+=`<p><a href="${esc(first)}" target="_blank" rel="noopener" style="color:var(--c-summary)">${esc(first)}</a></p>`;
+
+    // ── Normal paragraph — join lines, apply inline formatting
     } else {
+      // Auto-capitalize first letter of sentences within the paragraph
       const joined=lines.join(' ').replace(/(?<=[.!?]\s)([a-z])/g,c=>c.toUpperCase());
       html+=`<p>${inlineFmt(joined)}</p>`;
     }
@@ -205,6 +156,7 @@ function reformatText(){
 }
 
 function inlineFmt(s){
+  // Escape first, then apply inline markdown: **bold**, *italic*, `code`, URLs
   return esc(s)
     .replace(/\*\*(.+?)\*\*/g,'<strong>$1</strong>')
     .replace(/\*(.+?)\*/g,'<em>$1</em>')
@@ -215,14 +167,17 @@ function inlineFmt(s){
 // ── TAB SYSTEM ────────────────────────────────────────────────────────────
 function switchTab(id){
   activeTab=id;
+  // Deactivate all static tabs
   document.querySelectorAll('.rp-tab').forEach(t=>t.classList.remove('active'));
   document.querySelectorAll('.rp-tab-dyn').forEach(t=>t.classList.toggle('active',t.dataset.tab===id));
   const staticTab=document.getElementById('tab-'+id);
   if(staticTab)staticTab.classList.add('active');
+  // Show correct panel
   document.querySelectorAll('.rp-panel').forEach(p=>p.classList.remove('active'));
   const panel=document.getElementById('panel-'+id);
   if(panel){panel.style.display='block';panel.classList.add('active');}
   updateSlider();
+  // Close annotations drawer when switching tabs
   if(annOpen)closeAnnotations();
 }
 
@@ -264,6 +219,7 @@ function updateSlider(){
   const slider=document.getElementById('rp-slider');
   const nav=document.getElementById('rp-nav');
   if(!slider||!nav)return;
+  // Find active tab element
   const activeEl=document.querySelector('.rp-tab.active, .rp-tab-dyn.active');
   if(!activeEl){slider.style.width='0';return;}
   const nr=nav.getBoundingClientRect();
@@ -290,6 +246,7 @@ function closeAnnotations(){
   const drawer=document.getElementById('ann-drawer');
   const btn=document.getElementById('ann-nav-btn');
   btn.style.color='';
+  // Use GSAP to animate out (GSAP inline styles override CSS class transitions)
   gsap.to(drawer,{x:40,opacity:0,duration:.22,ease:'power2.in',onComplete:()=>{
     drawer.classList.remove('open');
     gsap.set(drawer,{clearProps:'all'});
@@ -313,6 +270,7 @@ function addAnnotation(text,color,markId){
   annotations.push({id:markId,text,color});
   saveAnnotationsState();
   renderAnnotations();
+  // Open on first highlight only
   if(firstHighlight){firstHighlight=false;openAnnotationsAuto();}
 }
 function removeAnnotation(id){
@@ -428,6 +386,7 @@ function selAddToNotes(){
 }
 
 function selHighlight(color='yellow'){
+  // Use _savedText because mousedown on color dot collapses browser selection before this fires
   const text=_savedText||getSelectedText();
   if(!text||!_savedRange)return;
   hideSelToolbar();
@@ -544,7 +503,8 @@ function updateNotesPreview(){
 async function saveNotes(){
   const text=document.getElementById('notes-ta')?.value||'';
   try{
-    await fetch(`/api/session/${SESSION_ID}/save_notes`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({notes:text})});
+    const action = isAudioReader ? 'save_notes' : 'notes';
+    await fetch(`/api/session/${SESSION_ID}/${action}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({notes:text})});
     toast('Notes saved');
   }catch(e){toast('Save failed');}
 }
@@ -654,12 +614,16 @@ function finishExam(){
   let correct=0;
   examData.forEach((q,i)=>{if(examAnswers[i]!==undefined&&examAnswers[i]===resolveCorrectIdx(q))correct++;});
   const pct=Math.round(correct/examData.length*100);
+  const ratings = isAudioReader
+    ? ['Excellent!', 'Good effort!', 'Keep studying!']
+    : ['🎉 Excellent!', '👍 Good effort!', '📚 Keep studying!'];
+  const rating = ratings[pct >= 80 ? 0 : pct >= 60 ? 1 : 2];
   document.getElementById('exam-progress-fill').style.width='100%';
   document.querySelector('.exam-body').innerHTML=`
     <div class="results-wrap">
       <div class="results-score">${pct}%</div>
       <div class="results-label">${correct} / ${examData.length} correct</div>
-      <div class="results-detail">${pct>=80?'Excellent!':pct>=60?'Good effort!':'Keep studying!'}</div>
+      <div class="results-detail">${rating}</div>
       <button class="exam-nav-btn" onclick="closeExamScreen()" style="margin-top:24px">Close</button>
     </div>`;
   document.getElementById('exam-next-btn').style.display='none';
@@ -712,7 +676,6 @@ function resolveCorrectIdx(q){
   const ci=opts.findIndex(o=>o.toLowerCase()===ans.toLowerCase());if(ci!==-1)return ci;
   return opts.findIndex(o=>o.toLowerCase().includes(ans.toLowerCase())||ans.toLowerCase().includes(o.toLowerCase()));
 }
-
 let _toastT;
 function toast(msg){const el=document.getElementById('toast');el.textContent=msg;el.classList.add('on');clearTimeout(_toastT);_toastT=setTimeout(()=>el.classList.remove('on'),3000);}
 

@@ -1,0 +1,57 @@
+/* ── AUDIO OVERRIDES ─────────────────────────────────────────────────────── */
+/* Badge uses audio-purple accent */
+.tb-badge{background:#f5f3ff;color:#7c3aed;border-color:#d4c5ff}
+
+/* Audio player bar — sits between reader-header and reader-body */
+.audio-player-bar{
+  display:flex;align-items:center;gap:10px;
+  padding:9px 18px;
+  border-bottom:1px solid var(--g5);
+  background:var(--g7);
+  flex-shrink:0;
+}
+.ap-btn{
+  width:30px;height:30px;border-radius:50%;border:none;
+  background:var(--black);color:var(--white);
+  display:flex;align-items:center;justify-content:center;
+  cursor:pointer;flex-shrink:0;transition:background .15s,transform .15s;
+}
+.ap-btn:hover{background:var(--g1);transform:scale(1.07)}
+.ap-btn svg{width:14px;height:14px}
+.ap-track{
+  flex:1;position:relative;height:4px;
+  background:var(--g5);border-radius:2px;cursor:pointer;
+}
+.ap-fill{
+  position:absolute;left:0;top:0;bottom:0;
+  background:#7c3aed;border-radius:2px;
+  pointer-events:none;
+  transition:width .1s linear;
+}
+.ap-thumb{
+  position:absolute;top:50%;transform:translate(-50%,-50%);
+  width:12px;height:12px;border-radius:50%;
+  background:#7c3aed;border:2px solid var(--white);
+  box-shadow:0 1px 4px rgba(0,0,0,.2);
+  cursor:pointer;pointer-events:none;
+}
+.ap-time{
+  font-family:'DM Mono',monospace;font-size:11px;
+  color:var(--g3);white-space:nowrap;flex-shrink:0;
+  min-width:72px;text-align:right;
+}
+.ap-vol-btn{
+  background:none;border:none;cursor:pointer;
+  color:var(--g4);padding:4px;border-radius:6px;
+  display:flex;align-items:center;transition:color .14s,background .14s;
+  flex-shrink:0;
+}
+.ap-vol-btn:hover{color:var(--black);background:var(--g6)}
+.ap-vol-btn svg{width:14px;height:14px}
+/* No audio available notice */
+.ap-unavailable{
+  width:100%;font-size:12px;color:var(--g4);
+  display:flex;align-items:center;gap:7px;padding:9px 18px;
+  border-bottom:1px solid var(--g5);background:var(--g7);flex-shrink:0;
+}
+.ap-unavailable svg{width:13px;height:13px}

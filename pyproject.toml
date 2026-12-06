@@ -2,9 +2,7 @@
 name = "overhaulaitutor"
 version = "0.1.0"
 description = "AI tutor backend"
-authors = ["Your Name [you@example.com](mailto:you@example.com)"]
 readme = "README.md"
-packages = [{include = "."}]
 package-mode = false
 
 [tool.poetry.dependencies]
@@ -23,16 +21,15 @@ httpx = ">=0.27.0"
 
 # ── Multi-agent orchestration ─────────────────────────────
 
-agno = ">=1.0.0"
+agno = ">=2.5.7"
 
 # ── PDF parsing ───────────────────────────────────────────
 
 pypdf = ">=4.0.0"
 
-
 # ── Web search ────────────────────────────────────────────
 
-duckduckgo-search = ">=6.0.0"
+ddgs = ">=9,<10"
 
 # ── Utilities ─────────────────────────────────────────────
 

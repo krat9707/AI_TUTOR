@@ -81,17 +81,6 @@ function tabClick(tid){
   if(t) switchThread(t);
 }
 
-function updateSlider(){
-  const slider=document.getElementById('tab-slider');
-  const bar=document.getElementById('tab-bar');
-  if(!slider||!bar)return;
-  const activeTab=bar.querySelector('.thread-tab.active');
-  if(!activeTab){slider.style.width='0';return;}
-  const br=bar.getBoundingClientRect(),ar=activeTab.getBoundingClientRect();
-  slider.style.left=(ar.left-br.left+bar.scrollLeft)+'px';
-  slider.style.width=ar.width+'px';
-}
-
 async function switchThread(t){
   currentThread=t;
   chatHistory=[];quizData=[];quizIdx=0;quizAnswers={};
@@ -400,14 +389,6 @@ function fmt(text){
   } catch(e) {
     return '<p>' + esc(text) + '</p>';
   }
-}
-
-function copyCode(btn){
-  const code=btn.closest('pre')?.querySelector('code')?.innerText||'';
-  navigator.clipboard.writeText(code).then(()=>{
-    const orig=btn.textContent;btn.textContent='Copied!';
-    setTimeout(()=>btn.textContent=orig,1800);
-  });
 }
 
 function resolveCorrectIdx(q){
