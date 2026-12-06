@@ -398,7 +398,7 @@ async function selExplain(){
       body: JSON.stringify({text})
     });
     const data = await res.json();
-    out.innerHTML = fmt(data.result || data.error || 'Could not explain.');
+    out.innerHTML = data.result_html ?? fmt(data.result || data.error || 'Could not explain.');
   }catch(e){ out.textContent='Network error.'; }
 }
 
@@ -726,7 +726,7 @@ async function sendChatMessage(){
     if(data.ok){
       const reply = data.result||'';
       chatHistory.push({role:'assistant', content:reply});
-      appendChatBubble('ai', reply);
+      appendChatBubble('ai', reply, data.result_html);
     } else {
       appendChatBubble('ai', '⚠ ' + (data.error||'Something went wrong.'));
     }
@@ -740,11 +740,11 @@ async function sendChatMessage(){
   inp.focus();
 }
 
-function appendChatBubble(role, text){
+function appendChatBubble(role, text, html){
   const msgs = document.getElementById('chat-messages');
   const div = document.createElement('div');
   div.className = `chat-bubble ${role}`;
-  div.innerHTML = role==='ai' ? fmt(text) : esc(text);
+  div.innerHTML = role==='ai' ? (html ?? fmt(text)) : esc(text);
   msgs.appendChild(div);
   msgs.scrollTop = msgs.scrollHeight;
 }
@@ -773,7 +773,7 @@ async function genSummary(){
     const data=await res.json();
     const text=data.summary||data.result||data.error||'No summary.';
     summaryDone=true; btn.style.display='none';
-    document.getElementById('summary-output').innerHTML=`<div class="output-card">${fmt(text)}</div>`;
+    document.getElementById('summary-output').innerHTML=`<div class="output-card">${data.result_html ?? fmt(text)}</div>`;
   }catch(e){ toast('Network error'); }
   btn.classList.remove('loading'); btn.disabled=false;
 }

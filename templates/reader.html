@@ -132,9 +132,11 @@
         <div class="tp-body">
           <button class="gen-btn" id="summary-gen-btn" onclick="genSummary()">
             <span class="gen-sp"></span>
-            <span class="gen-lbl"><i data-lucide="sparkles" style="width:14px;height:14px"></i> Generate Summary</span>
+            <span class="gen-lbl"><i data-lucide="sparkles" style="width:14px;height:14px"></i> {{ 'Regenerate Summary' if session.summary else 'Generate Summary' }}</span>
           </button>
-          <div id="summary-output"></div>
+          <div id="summary-output">
+            {% if session.summary %}<div class="output-card">{{ session.summary | session_markdown }}</div>{% endif %}
+          </div>
         </div>
       </div>
 
@@ -298,7 +300,7 @@
 </div>
 
 <div class="toast" id="toast"></div>
-<script src="{{ url_for('static', filename='js/reader.js') }}"></script>
+<script src="{{ url_for('static', filename='js/reader.js', v=3) }}"></script>
 {% if is_audio %}<script src="{{ url_for('static', filename='js/audio_player.js') }}"></script>{% else %}<script src="{{ url_for('static', filename='js/read_aloud.js') }}"></script>{% endif %}
 </body>
 </html>

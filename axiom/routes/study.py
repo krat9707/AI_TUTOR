@@ -8,6 +8,7 @@ from flask import jsonify, request
 
 from ..auth import login_required, owned_session
 from ..handlers import session_handler
+from ..markdown import render_session_markdown
 from ..models import Interaction, db
 
 
@@ -91,7 +92,7 @@ def api_tutor(sid):
                              question=question, answer=result)
         db.session.add(inter)
         db.session.commit()
-        return jsonify({"ok": True, "result": result})
+        return jsonify({"ok": True, "result": result, "result_html": render_session_markdown(result)})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -216,7 +217,8 @@ def api_explain_concept(sid):
         )
         result = h.run_tutor_prompt(prompt)
 
-        return jsonify({"ok": True, "concept": concept, "explanation": result})
+        return jsonify({"ok": True, "concept": concept, "explanation": result,
+                        "explanation_html": render_session_markdown(result)})
 
     except Exception as e:
         print(f"[Explain-Concept] Error: {e}\n{traceback.format_exc()}", flush=True)
@@ -257,7 +259,7 @@ def api_summarize(sid):
                             question="Auto-summary", answer=result)
         db.session.add(inter)
         db.session.commit()
-        return jsonify({"ok": True, "result": result})
+        return jsonify({"ok": True, "result": result, "result_html": render_session_markdown(result)})
     except Exception as e:
         print(f"[SUMMARIZE] Error: {e}", flush=True)
         return jsonify({"error": str(e)}), 500
@@ -312,12 +314,7 @@ def api_text_chapters(sid):
     try:
         # Get RAG context or fall back to raw_text directly
         ctx = h.full_context(k=15) if h.rag_helper else s.raw_text[:8000]
-        prompt = (
-            "Split the following text into logical chapters or sections. "
-            "Return ONLY a valid JSON array — no explanation, no markdown, no backticks:\n"
-            '[{"title":"Chapter title","summary":"2-3 sentence summary","start_snippet":"first 8 words of this section..."}]'
-            f"\n\nTEXT:\n{ctx}"
-        )
+        prompt = h.format_prompt("text_chapters", content=ctx)
         result = h.run_tutor_prompt(prompt)
         m = re.search(r'\[.*?\]', result, re.DOTALL)
         chapters = json.loads(m.group(0)) if m else []
@@ -338,7 +335,7 @@ def api_text_explain(sid):
         return jsonify({"ok": False, "error": "No text selected"}), 400
     try:
         result = h.get_tutoring(student_question=selection, context="Explain this passage clearly and concisely, as if teaching a student.")
-        return jsonify({"ok": True, "result": result})
+        return jsonify({"ok": True, "result": result, "result_html": render_session_markdown(result)})
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)}), 500
 

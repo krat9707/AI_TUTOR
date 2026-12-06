@@ -6,6 +6,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from flask import Flask
 
+from .markdown import render_session_markdown
 from .models import db, migrate_schema
 from .routes import account, chat, documents, pages, sessions, study, youtube
 
@@ -28,6 +29,7 @@ def create_app(config=None):
 
     os.makedirs(app.config["UPLOAD_FOLDER"], exist_ok=True)
     db.init_app(app)
+    app.add_template_filter(render_session_markdown, "session_markdown")
     app.extensions["study_handlers"] = {}
     for module in (pages, account, sessions, chat, documents, youtube, study):
         module.register_routes(app)

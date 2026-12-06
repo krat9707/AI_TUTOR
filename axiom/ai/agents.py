@@ -35,20 +35,14 @@ class StudyAgents:
     def __init__(
         self,
         topic: str,
-        subject_category: str,
         knowledge_level: str,
         learning_goal: str,
-        time_available: str,
-        learning_style: str,
         model_name: str = DEFAULT_MODEL_NAME,
         provider: str = "groq",
     ) -> None:
         self.topic = topic
-        self.subject_category = subject_category
         self.knowledge_level = knowledge_level
         self.learning_goal = learning_goal
-        self.time_available = time_available
-        self.learning_style = learning_style
         self.model_name = model_name
         self.provider = provider
         self.config = self._load_config()
@@ -57,11 +51,8 @@ class StudyAgents:
         with Path(__file__).with_name("prompts.yaml").open(encoding="utf-8") as f:
             return yaml.safe_load(f)
 
-    def _persona(self, key: str) -> str:
-        return str(self.config.get("personas", {}).get(key, {}).get("system_prompt", ""))
-
-    def _style_info(self) -> dict:
-        return dict(self.config.get("learning_styles", {}).get(self.learning_style, {}))
+    def _persona(self, key: str, **values: str) -> str:
+        return self.config["personas"][key]["system_prompt"].format(**values)
 
     def _get_model(self, temperature: float = 0.7) -> Any:
         if self.provider == "groq":
@@ -134,91 +125,42 @@ class StudyAgents:
     # ── Agent factories ──────────────────────────────────────────────────────
 
     def tutor_agent(self) -> tuple[Any, str]:
-        style = self._style_info()
-        prompt = (
-            f"{self._persona('tutor_agent')}\n\n"
-            f"You are tutoring a student on: {self.topic}\n\n"
-            f"STUDENT CONTEXT:\n"
-            f"- Knowledge Level : {self.knowledge_level}\n"
-            f"- Learning Style  : {self.learning_style} — {style.get('description', '')}\n"
+        prompt = self._persona(
+            "tutor_agent", topic=self.topic, knowledge_level=self.knowledge_level,
         )
         return self._make_agent(prompt, temperature=0.7)
 
     def rag_tutor_agent(self) -> tuple[Any, str]:
-        prompt = (
-            f"{self._persona('tutor_agent')}\n\n"
-            "You are answering questions grounded STRICTLY in the student's uploaded documents.\n\n"
-            "RULES:\n"
-            "- Use ONLY information from the provided document excerpts\n"
-            "- IGNORE table of contents, index pages, and page number listings\n"
-            "- Focus on actual content paragraphs\n"
-            "- Quote directly from the text when possible\n"
-            "- If the answer is not in the excerpts, say: "
-            "\"This section wasn't retrieved. Try asking about a specific topic instead.\"\n"
-            "- Do NOT use your general knowledge to fill gaps\n"
-            f"- Student level: {self.knowledge_level}\n"
-        )
+        prompt = self._persona("rag_tutor", knowledge_level=self.knowledge_level)
         return self._make_agent(prompt, temperature=0.4)
 
     def summarizer_agent(self) -> tuple[Any, str]:
-        prompt = (
-            f"{self._persona('summarizer')}\n\n"
-            f"You are creating a summary for a student studying: {self.topic}\n\n"
-            f"STUDENT CONTEXT:\n"
-            f"- Knowledge Level: {self.knowledge_level}\n"
-            f"- Learning Goal  : {self.learning_goal or 'general understanding'}\n"
+        prompt = self._persona(
+            "summarizer", topic=self.topic, knowledge_level=self.knowledge_level,
+            learning_goal=self.learning_goal or "general understanding",
         )
         return self._make_agent(prompt, temperature=0.5)
 
     def notes_agent(self) -> tuple[Any, str]:
-        prompt = (
-            f"{self._persona('notes_agent')}\n\n"
-            f"You are generating structured study notes for: {self.topic}\n\n"
-            f"STUDENT CONTEXT:\n"
-            f"- Knowledge Level: {self.knowledge_level}\n"
-            f"- Learning Style : {self.learning_style}\n"
+        prompt = self._persona(
+            "notes_agent", topic=self.topic, knowledge_level=self.knowledge_level,
         )
         return self._make_agent(prompt, temperature=0.5)
 
     def quiz_generator_agent(self) -> tuple[Any, str]:
-        prompt = (
-            f"{self._persona('quiz_generator')}\n\n"
-            f"You are generating quiz questions about: {self.topic}\n\n"
-            f"STUDENT CONTEXT:\n"
-            f"- Knowledge Level: {self.knowledge_level}\n"
+        prompt = self._persona(
+            "quiz_generator", topic=self.topic, knowledge_level=self.knowledge_level,
         )
         return self._make_agent(prompt, temperature=0.6)
 
     def roadmap_creator_agent(self) -> tuple[Any, str]:
-        prompt = (
-            f"{self._persona('roadmap_creator')}\n\n"
-            f"You are creating a learning roadmap for: {self.topic}\n\n"
-            f"STUDENT CONTEXT:\n"
-            f"- Knowledge Level: {self.knowledge_level}\n"
-            f"- Learning Goal  : {self.learning_goal or 'master the subject'}\n"
-            f"- Time Available : {self.time_available}\n"
-        )
+        prompt = self._persona("roadmap_creator")
         return self._make_agent(prompt, temperature=0.6)
 
     def student_analyzer_agent(self) -> tuple[Any, str]:
-        prompt = (
-            f"{self._persona('student_analyzer')}\n\n"
-            f"You are analysing a student who wants to learn: {self.topic}\n\n"
-            f"STUDENT PROFILE:\n"
-            f"- Current Knowledge Level : {self.knowledge_level}\n"
-            f"- Learning Goal           : {self.learning_goal}\n"
-            f"- Time Available          : {self.time_available}\n"
-            f"- Preferred Style         : {self.learning_style}\n"
-        )
+        prompt = self._persona("student_analyzer")
         return self._make_agent(prompt, temperature=0.3)
 
     def resource_finder_agent(self) -> tuple[Any, str]:
-        prompt = (
-            f"{self._persona('resource_finder')}\n\n"
-            f"You are finding learning resources for: {self.topic}\n\n"
-            f"STUDENT PREFERENCES:\n"
-            f"- Knowledge Level : {self.knowledge_level}\n"
-            f"- Learning Style  : {self.learning_style}\n"
-            f"- Learning Goal   : {self.learning_goal}\n"
-        )
+        prompt = self._persona("resource_finder")
         return self._make_agent(prompt, temperature=0.6, use_search=True)

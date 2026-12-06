@@ -363,7 +363,7 @@ async function selExplain(){
       body:JSON.stringify({text})
     });
     const data=await res.json();
-    out.innerHTML=fmt(data.result||data.error||'Could not explain.');
+    out.innerHTML=data.result_html ?? fmt(data.result||data.error||'Could not explain.');
   }catch(e){out.textContent='Network error.';}
 }
 function closeExplain(){document.getElementById('explain-overlay').style.transform='translateY(100%)';}
@@ -415,7 +415,7 @@ async function genSummary(){
     const text=data.summary||data.result||data.error||'No summary.';
     summaryDone=true;
     btn.style.display='none';
-    document.getElementById('summary-output').innerHTML=`<div class="output-card">${fmt(text)}</div>`;
+    document.getElementById('summary-output').innerHTML=`<div class="output-card">${data.result_html ?? fmt(text)}</div>`;
   }catch(e){toast('Network error');}
   btn.classList.remove('loading');btn.disabled=false;
 }

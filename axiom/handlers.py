@@ -25,7 +25,7 @@ def create_handler(study_session, provider, model):
     return StudyAssistantHandler(
         topic=study_session.topic, subject_category=study_session.category,
         knowledge_level=study_session.knowledge_lvl, learning_goal=study_session.learning_goal,
-        time_available=study_session.time_avail, learning_style=study_session.style,
+        time_available=study_session.time_avail,
         model_name=model, provider=provider,
     )
 

@@ -93,7 +93,7 @@ async function switchThread(t){
     for(const m of msgs){
       if(m.role==='user') appendUserBubble(m.content,false);
       else if(m.kind==='quiz') appendCompletedQuizNote();
-      else appendAiResponse(m.content,false);
+      else appendAiResponse(m.content, {animate: false, html: m.content_html});
       chatHistory.push({role:m.role,content:m.content});
     }
     scrollToBottom();
@@ -155,8 +155,8 @@ function appendUserBubble(text,animate=true){
   return row;
 }
 
-function appendAiResponse(text,animate=true){
-  const row=wrapRow('ai',`<div class="bubble-ai">${fmt(text)}</div>`);
+function appendAiResponse(text, {animate = true, html} = {}){
+  const row=wrapRow('ai',`<div class="bubble-ai">${html ?? fmt(text)}</div>`);
   if(animate)gsap.fromTo(row,{opacity:0,y:8},{opacity:1,y:0,duration:.3,ease:'smooth'});
   return row;
 }
@@ -202,7 +202,7 @@ async function sendMessage(){
     removeThinking();
     if(!data.ok) appendSystemMsg('Error: '+(data.error||'Unknown'));
     else{
-      appendAiResponse(data.result);
+      appendAiResponse(data.result, {html: data.result_html});
       chatHistory.push({role:'assistant',content:data.result});
       if(data.thread_name&&data.thread_name!==currentThread.name){
         currentThread.name=data.thread_name;
@@ -323,7 +323,7 @@ async function explainAnswer(qi){
       body:JSON.stringify({message:`Explain why "${correct}" is correct for: "${q.question}"`,history:chatHistory,thread_name:currentThread.name})
     }).then(r=>r.json());
     removeThinking();
-    if(data.ok){appendAiResponse(data.result);chatHistory.push({role:'assistant',content:data.result});}
+    if(data.ok){appendAiResponse(data.result, {html: data.result_html});chatHistory.push({role:'assistant',content:data.result});}
   }catch(e){removeThinking();}
   isLoading=false;setSend(false);
   afterAnswer(qi);

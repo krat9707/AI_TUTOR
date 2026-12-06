@@ -41,10 +41,6 @@
     <span class="tb-badge youtube">
       <i data-lucide="play-circle"></i> YouTube
     </span>
-    {% elif session.content_type == 'pdf' %}
-    <span class="tb-badge pdf">
-      <i data-lucide="file-text"></i> PDF
-    </span>
     {% elif session.content_type == 'text' %}
     <span class="tb-badge topic">
       <i data-lucide="align-left"></i> Text
@@ -115,22 +111,6 @@
           <i data-lucide="loader" style="width:20px;height:20px;color:var(--g4)"></i>
           <p>Loading transcript…</p>
         </div>
-      </div>
-    </div>
-
-    {% elif session.content_type == 'pdf' %}
-    <!-- PDF viewer -->
-    <div class="pdf-area">
-      <div class="pdf-toolbar">
-        <button class="pdf-tb-btn" onclick="document.getElementById('pdf-iframe').contentWindow.print()">
-          <i data-lucide="printer"></i> Print
-        </button>
-        <button class="pdf-tb-btn" onclick="window.open('/api/session/{{ session.sid }}/download_pdf')">
-          <i data-lucide="download"></i> Download
-        </button>
-      </div>
-      <div class="pdf-frame">
-        <iframe id="pdf-iframe" src="/api/session/{{ session.sid }}/pdf_view" title="PDF Viewer"></iframe>
       </div>
     </div>
 
@@ -226,7 +206,7 @@
           </div>
           <div class="msg ai">
             <div class="msg-av">AI</div>
-            <div class="msg-bub">{{ msg.answer }}</div>
+            <div class="msg-bub">{{ msg.answer | session_markdown }}</div>
           </div>
           {% endfor %}
         </div>
@@ -268,7 +248,7 @@
           {% if session.summary %}
           <div class="sum-card">
             <div class="sum-label">Summary</div>
-            <div class="sum-body">{{ session.summary }}</div>
+            <div class="sum-body">{{ session.summary | session_markdown }}</div>
           </div>
           {% else %}
           <div class="panel-empty">
@@ -459,7 +439,7 @@
     if (typeof lucide !== 'undefined') lucide.createIcons();
   });
 </script>
-<script src="{{ url_for('static', filename='js/session.js') }}?v=4"></script>
+<script src="{{ url_for('static', filename='js/session.js') }}?v=5"></script>
 <script>
   // Re-run lucide only when new [data-lucide] elements appear, with debounce to prevent loops
   let _lucideDebounce = null;

@@ -129,8 +129,6 @@ function updateSlider() {
 let transcriptChunks  = [];
 let keyConceptsData   = [];
 let conceptExplanations = {}; // cache: { conceptName: explanationHTML }
-let _conceptTabCounter = 0;   // unique ID for concept tabs
-let ytPlayer = null;
 
 function fmtTime(sec) {
   const s = Math.floor(sec);
@@ -313,7 +311,7 @@ async function fetchConceptExplanation(conceptName, tabId) {
     });
     const data = await res.json();
     if (data.ok && data.explanation) {
-      const html = fmt(data.explanation);
+      const html = data.explanation_html ?? fmt(data.explanation);
       conceptExplanations[conceptName] = html;
       bodyEl.innerHTML = `<div class="sum-body markdown-body">${html}</div>`;
       gsap.fromTo(bodyEl.firstChild, { opacity: 0, y: 12 }, { opacity: 1, y: 0, duration: .4, ease: 'pop' });
@@ -465,7 +463,8 @@ async function sendMsg() {
     });
     const data = await res.json();
     typingEl.remove();
-    appendMsg('ai', data.ok ? data.result : (data.error || 'Something went wrong.'));
+    if (data.ok) appendMsg('ai', data.result, data.result_html);
+    else appendMsg('ai', data.error || 'Something went wrong.');
   } catch(e) {
     typingEl.remove();
     appendMsg('ai', 'Network error. Please try again.');
@@ -475,11 +474,11 @@ async function sendMsg() {
   scrollChat();
 }
 
-function appendMsg(role, text) {
+function appendMsg(role, text, html) {
   const isAI = role === 'ai';
   const div = document.createElement('div');
   div.className = `msg ${role}`;
-  div.innerHTML = `<div class="msg-av">${isAI ? 'AI' : 'Me'}</div><div class="msg-bub">${fmt(text)}</div>`;
+  div.innerHTML = `<div class="msg-av">${isAI ? 'AI' : 'Me'}</div><div class="msg-bub">${html ?? fmt(text)}</div>`;
   chatMsgs.appendChild(div);
   gsap.fromTo(div, { opacity:0, y:12, scale:.97 }, { opacity:1, y:0, scale:1, duration:.3, ease:'pop' });
   return div;
@@ -515,7 +514,7 @@ document.getElementById('btn-summary')?.addEventListener('click', async function
     const res  = await fetch(`/api/session/${SESSION_ID}/summarize`, { method:'POST' });
     const data = await res.json();
     if (data.ok) {
-      renderSummary(data.result);
+      renderSummary(data.result, data.result_html);
       this.style.display = 'none';
       toast('Summary generated!');
     } else toast(data.error || 'Failed.');
@@ -523,10 +522,10 @@ document.getElementById('btn-summary')?.addEventListener('click', async function
   setLoading(this, false);
 });
 
-function renderSummary(text) {
+function renderSummary(text, html) {
   const cont = document.getElementById('summary-content');
   if (!cont) return;
-  cont.innerHTML = `<div class="sum-card"><div class="sum-label">Summary</div><div class="sum-body">${fmt(text)}</div></div>`;
+  cont.innerHTML = `<div class="sum-card"><div class="sum-label">Summary</div><div class="sum-body">${html ?? fmt(text)}</div></div>`;
   gsap.fromTo('.sum-card', { opacity:0, y:14 }, { opacity:1, y:0, duration:.4, ease:'pop' });
 }
 

@@ -15,6 +15,8 @@ import numpy as np
 import requests
 
 from axiom import create_app
+from axiom.ai.agents import StudyAgents
+from axiom.ai.assistant import StudyAssistantHandler
 from axiom.ai.embeddings import CLOUDFLARE_MODEL, DIMENSIONS, EMBED_MODEL, embed_chunks, embed_query
 from axiom.ai.providers import get_base_url
 from axiom.ai.reranking import rerank
@@ -95,6 +97,83 @@ class StudyWorkflowTests(unittest.TestCase):
             handler = session_handler(study)
             self.assertEqual(handler.provider, "openrouter")
             self.assertIn("Linear equations", handler.rag_helper.query("equations"))
+
+    def test_study_prompts_inject_session_details_and_source_text(self):
+        client = self.new_app().test_client()
+        self.register_student(client)
+        sid = client.post("/api/session/create", json={
+            "topic": "Linear equations", "category": "Mathematics", "knowledge_level": "beginner",
+            "learning_goal": "Solve for a variable", "time_available": "2 hours", "learning_style": "auditory",
+        }).json["sid"]
+        url = f"/api/session/{sid}"
+        self.assertEqual(client.get(f"{url}/data").json["style"], "auditory")
+
+        with (
+            patch.object(StudyAgents, "_make_agent", side_effect=lambda prompt, **_: (None, prompt)),
+            patch.object(StudyAgents, "_direct_chat", return_value="Study guidance") as chat,
+        ):
+            self.assertTrue(client.post(f"{url}/analyze", json={}).json["ok"])
+            analysis = "\n".join(chat.call_args.args)
+            for value in ("Linear equations", "Mathematics", "beginner", "Solve for a variable", "2 hours"):
+                self.assertIn(value, analysis)
+            self.assertNotIn("auditory", analysis)
+
+            lesson = "Inverse operations undo addition and multiplication."
+            upload = client.post(f"{url}/upload_doc", data={"file": (io.BytesIO(lesson.encode()), "lesson.txt")})
+            self.assertTrue(upload.json["ok"])
+            chat.return_value = json.dumps([{
+                "question": "Which operations undo each other?",
+                "options": ["Addition and subtraction", "Addition and division", "Division and subtraction", "None"],
+                "answer": "A", "explanation": "They are inverse operations.",
+            }])
+            quiz = client.post(f"{url}/quiz", json={"difficulty": "easy", "num_questions": 1})
+            self.assertTrue(quiz.json["ok"])
+            self.assertEqual(json.loads(quiz.json["result"])[0]["answer"], "Addition and subtraction")
+            system_prompt, task_prompt = chat.call_args.args
+            self.assertIn("Student level: beginner", system_prompt)
+            self.assertIn("exactly 1 multiple-choice", task_prompt)
+            self.assertIn("Difficulty: easy", task_prompt)
+            self.assertIn(lesson, task_prompt)
+            self.assertIn('"answer":"Option A"', task_prompt)
+
+    def test_youtube_session_renders_new_and_saved_markdown(self):
+        client = self.new_app().test_client()
+        self.register_student(client)
+        sid = client.post("/api/session/create", json={"topic": "Algebra", "content_type": "youtube"}).json["sid"]
+        url = f"/api/session/{sid}"
+        summary = "```markdown\n## Main ideas\n\n- **Variables**\n\n```python\nx = 3\n```\n```"
+        reply = "## Tutor reply\n\n<script>example()</script>\n\n- Use **substitution**."
+        with (
+            patch.object(StudyAssistantHandler, "summarize_content", return_value=summary),
+            patch.object(StudyAssistantHandler, "get_tutoring", return_value=reply),
+        ):
+            generated = client.post(f"{url}/summarize").json
+            chat = client.post(f"{url}/tutor", json={"question": "Explain x"}).json
+
+        page = client.get(f"/session/{sid}").get_data(as_text=True)
+        self.assertIn("<h2>Main ideas</h2>", page)
+        self.assertIn("<h2>Tutor reply</h2>", page)
+        self.assertIn('<pre><code class="language-python">x = 3', page)
+        self.assertNotIn("```markdown", page)
+        self.assertNotIn("<script>example()</script>", page)
+        self.assertEqual(generated["result"], summary)
+        self.assertIn("<li><strong>Variables</strong></li>", generated["result_html"])
+        self.assertEqual(chat["result"], reply)
+        self.assertIn("&lt;script&gt;example()&lt;/script&gt;", chat["result_html"])
+
+    def test_threaded_chat_renders_replies_and_keeps_raw_conversation(self):
+        client = self.new_app().test_client()
+        self.register_student(client)
+        sid = client.post("/api/session/create", json={"topic": "Algebra", "content_type": "chat"}).json["sid"]
+        url = f"/api/session/{sid}/thread"
+        tid = client.post(f"{url}/new").json["thread_id"]
+        reply = "## Solving equations\n\n| Step | Action |\n| --- | --- |\n| 1 | Isolate x |"
+        with patch.object(StudyAssistantHandler, "get_tutoring", return_value=reply):
+            sent = client.post(f"{url}/{tid}/chat", json={"message": "How do I solve for x?"}).json
+        loaded = client.get(f"{url}/{tid}/messages").json["messages"]
+        self.assertEqual(loaded[1]["content"], reply)
+        self.assertEqual(loaded[1]["content_html"], sent["result_html"])
+        self.assertIn("<table>", sent["result_html"])
 
     def test_migrate_old_session_and_restore_timestamped_transcript(self):
         with closing(sqlite3.connect(self.root / "study.db")) as conn, conn:

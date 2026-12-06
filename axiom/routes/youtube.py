@@ -257,18 +257,11 @@ def api_yt_chapters(sid):
             if len(stamped_transcript) > MAX_CHARS:
                 stamped_transcript = stamped_transcript[:MAX_CHARS]
 
-        prompt = (
-            "You are analyzing a timestamped video transcript. "
-            f"The video is approximately {int(video_dur_mins)} minutes long. "
-            "Split it into logical chapters/sections based on topic changes.\n\n"
-            "RULES:\n"
-            "- Each chapter's \"start\" must be the EXACT timestamp (in seconds) from the transcript where that topic begins.\n"
-            f"- Provide exactly {target_chapters} chapters spread evenly across the ENTIRE video duration — do NOT cluster all chapters at the beginning.\n"
-            "- The chapters MUST span the full video from start to end. The last chapter should start near the end of the video.\n"
-            "- Return ONLY a valid JSON array — no explanation, no markdown, no backticks.\n\n"
-            "FORMAT:\n"
-            '[{"title":"Chapter title","summary":"1-2 sentence summary","start":0},{"title":"Next chapter","summary":"summary","start":145}]\n\n'
-            f"TIMESTAMPED TRANSCRIPT:\n{stamped_transcript}"
+        prompt = h.format_prompt(
+            "youtube_chapters",
+            duration_minutes=int(video_dur_mins),
+            target_chapters=target_chapters,
+            transcript=stamped_transcript,
         )
 
         result = h.run_tutor_prompt(prompt)

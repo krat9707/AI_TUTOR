@@ -12,7 +12,7 @@ async function initModelToggle() {
   try {
     const data = await fetch('/api/user/models').then(r => r.json());
     if (!data.ok) return;
-    const activeId = window.AXIOM_PREF_MODEL || window.STUDYAI_PREF_MODEL || '';
+    const activeId = window.AXIOM_PREF_MODEL || '';
     const active = data.models.find(m => m.id === activeId && m.available)
                 || data.models.find(m => m.available)
                 || data.models[0];
@@ -23,7 +23,7 @@ async function initModelToggle() {
   } catch (e) {}
 }
 
-async function selectModel(id, label, color) {
+async function selectModel(id, label) {
   try {
     const data = await fetch('/api/user/model', {
       method: 'POST',
@@ -57,11 +57,7 @@ async function doStartChat() {
 
   prog('Starting session…', 35);
   const topic = msg.length > 60 ? msg.slice(0, 60) + '…' : msg;
-  const sd = await api('/api/session/create', {
-    topic, category: '', knowledge_level: 'intermediate',
-    learning_goal: '', time_available: '5-10 hrs/week',
-    learning_style: 'reading', content_type: 'chat'
-  });
+  const sd = await createStudySession(topic, 'chat');
 
   if (btn) btn.disabled = false;
   if (inp) inp.disabled = false;
@@ -78,7 +74,6 @@ function openModal(id) {
   if (!bg) return;
   const box = bg.querySelector('.modal');
   bg.classList.add('is-open');
-  // Simple CSS-transition fallback (no anime.js in new design)
   if (typeof gsap !== 'undefined') {
     gsap.set(bg,  { opacity: 0 });
     gsap.set(box, { opacity: 0, y: 18, scale: 0.94 });
@@ -133,11 +128,7 @@ async function handleFile(file) {
   if (!['pdf', 'txt'].includes(ext)) { toast('Only PDF and TXT files are supported.'); return; }
   prog('Creating space…', 15);
   const topic = file.name.replace(/\.[^.]+$/, '').replace(/[-_]/g, ' ');
-  const sd = await api('/api/session/create', {
-    topic, category: '', knowledge_level: 'intermediate',
-    learning_goal: '', time_available: '5-10 hrs/week',
-    learning_style: 'reading', content_type: ext === 'pdf' ? 'pdf' : 'text'
-  });
+  const sd = await createStudySession(topic, ext === 'pdf' ? 'pdf' : 'text');
   if (!sd.ok) { toast('Failed.'); hideProg(); return; }
   prog('Uploading…', 48);
   const fd = new FormData(); fd.append('file', file);
@@ -159,11 +150,7 @@ async function doLink() {
   closeModal('modal-link');
   prog('Creating space…', 15);
   try {
-    const sd = await api('/api/session/create', {
-      topic: 'YouTube Video', category: '', knowledge_level: 'intermediate',
-      learning_goal: '', time_available: '5-10 hrs/week',
-      learning_style: 'visual', content_type: 'youtube'
-    });
+    const sd = await createStudySession('YouTube Video', 'youtube');
     if (!sd?.ok) { toast(sd?.error || 'Failed.'); hideProg(); resetLinkBtn(); return; }
     prog('Fetching transcript…', 45);
     const ctrl = new AbortController();
@@ -214,11 +201,7 @@ async function doPaste() {
   if (!text) { toast('Paste some content first.'); return; }
   closeModal('modal-paste');
   prog('Creating space…', 20);
-  const sd = await api('/api/session/create', {
-    topic: title, category: '', knowledge_level: 'intermediate',
-    learning_goal: '', time_available: '5-10 hrs/week',
-    learning_style: 'reading', content_type: 'text'
-  });
+  const sd = await createStudySession(title, 'text');
   if (!sd.ok) { toast('Failed.'); hideProg(); return; }
   prog('Processing…', 60);
   const fd = new FormData();
@@ -237,12 +220,10 @@ async function doCreate() {
   if (!topic) { document.getElementById('m-topic')?.focus(); return; }
   const btn = document.getElementById('create-btn');
   btn.textContent = 'Creating…'; btn.disabled = true;
-  const d = await api('/api/session/create', {
-    topic,
-    category:        document.getElementById('m-cat')?.value || '',
-    knowledge_level: document.getElementById('m-lvl')?.value || 'intermediate',
-    learning_goal:   document.getElementById('m-goal')?.value || '',
-    time_available: '5-10 hrs/week', learning_style: 'reading', content_type: 'topic'
+  const d = await createStudySession(topic, 'topic', {
+    category: document.getElementById('m-cat')?.value,
+    knowledgeLevel: document.getElementById('m-lvl')?.value || 'intermediate',
+    learningGoal: document.getElementById('m-goal')?.value
   });
   if (d.ok) { location.href = `/session/${d.sid}`; }
   else { toast(d.error || 'Failed.'); btn.textContent = 'Create Space →'; btn.disabled = false; }
@@ -422,6 +403,22 @@ async function api(url, body) {
   return r.json();
 }
 
+const STYLE_BY_CONTENT_TYPE = { youtube: 'visual', audio: 'listening' };
+
+function createStudySession(topic, contentType, {
+  category = '', knowledgeLevel = 'intermediate', learningGoal = ''
+} = {}) {
+  return api('/api/session/create', {
+    topic,
+    category,
+    knowledge_level: knowledgeLevel,
+    learning_goal: learningGoal,
+    time_available: '5-10 hrs/week',
+    learning_style: STYLE_BY_CONTENT_TYPE[contentType] || 'reading',
+    content_type: contentType
+  });
+}
+
 /* ─────────────────────────────────────────────
    LOGOUT
 ───────────────────────────────────────────── */
@@ -569,11 +566,7 @@ async function doAudio() {
   closeModal('modal-audio');
   prog('Creating space…', 15);
 
-  const sd = await api('/api/session/create', {
-    topic: title, category: '', knowledge_level: 'intermediate',
-    learning_goal: '', time_available: '5-10 hrs/week',
-    learning_style: 'listening', content_type: 'audio'
-  });
+  const sd = await createStudySession(title, 'audio');
   if (!sd?.ok) { toast(sd?.error || 'Failed to create session.'); hideProg(); btn.textContent = 'Transcribe & Study →'; btn.disabled = false; return; }
 
   prog('Transcribing audio…', 38);

@@ -241,9 +241,6 @@
   --duration-slow: 0.7s;
   --sidebar-collapsed: 80px;
   --sidebar-expanded: 300px;
-  --particle-color: #000000;
-  --particle-opacity: 0.22;
-  --wireframe-opacity: 0.03;
 }
 
 html.dark {
@@ -252,9 +249,6 @@ html.dark {
   --surface-bg: rgba(255, 255, 255, 0.03);
   --surface-border: rgba(255, 255, 255, 0.06);
   --surface-hover-bg: rgba(255, 255, 255, 0.06);
-  --particle-color: #ffffff;
-  --particle-opacity: 0.15;
-  --wireframe-opacity: 0.04;
 }
 
 body {

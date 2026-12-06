@@ -7,6 +7,7 @@ from flask import jsonify, request
 
 from ..auth import login_required, owned_session
 from ..handlers import restore_content, session_handler
+from ..markdown import render_session_markdown
 from ..models import Interaction, db
 
 
@@ -42,7 +43,10 @@ def api_thread_messages(sid, tid):
         if m.question:
             out.append({"role": "user",      "content": m.question})
         if m.answer:
-            out.append({"role": "assistant", "content": m.answer, "kind": m.kind})
+            message = {"role": "assistant", "content": m.answer, "kind": m.kind}
+            if m.kind != "quiz":
+                message["content_html"] = render_session_markdown(m.answer)
+            out.append(message)
     return jsonify({"ok": True, "messages": out})
 
 
@@ -96,7 +100,8 @@ def api_chat_message(sid, tid):
             Interaction.query.filter_by(session_id=s.id, thread_id=tid).update({"thread_name": short})
             tname = short
         db.session.commit()
-        return jsonify({"ok": True, "result": result, "thread_name": tname})
+        return jsonify({"ok": True, "result": result, "thread_name": tname,
+                        "result_html": render_session_markdown(result)})
     except Exception as e:
         traceback.print_exc()
         return jsonify({"ok": False, "error": str(e)}), 500

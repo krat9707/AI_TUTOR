@@ -103,7 +103,7 @@
           <div class="model-dropdown py-2">
             {% for m in models %}
             <div class="model-dropdown-item px-4 py-3 cursor-pointer text-xs font-medium tracking-wider flex items-center gap-2 {% if not loop.last %}border-b{% endif %} {% if not m.available %}opacity-40 pointer-events-none{% endif %}"
-                 onclick="selectModel('{{ m.id }}', '{{ m.label }}', '{{ m.badge_color }}')"
+                 onclick="selectModel('{{ m.id }}', '{{ m.label }}')"
                  title="{% if not m.available %}{{ m.env_key }} not set{% endif %}">
               <span class="w-2 h-2 rounded-full flex-shrink-0" style="background:{{ m.badge_color }}"></span>
               {{ m.label }}

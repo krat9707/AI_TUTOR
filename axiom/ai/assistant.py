@@ -22,7 +22,6 @@ class StudyAssistantHandler:
         knowledge_level: str,
         learning_goal: str,
         time_available: str,
-        learning_style: str,
         model_name: str = DEFAULT_MODEL_NAME,
         provider: str = "groq",
     ):
@@ -31,15 +30,13 @@ class StudyAssistantHandler:
         self.knowledge_level  = knowledge_level
         self.learning_goal    = learning_goal
         self.time_available   = time_available
-        self.learning_style   = learning_style
-        self.model_name       = model_name
         self.provider         = provider
         self.rag_helper: Optional["RAGHelper"] = None
 
         from .agents import StudyAgents
         self.agents = StudyAgents(
-            topic, subject_category, knowledge_level, learning_goal,
-            time_available, learning_style, model_name, provider,
+            topic=topic, knowledge_level=knowledge_level, learning_goal=learning_goal,
+            model_name=model_name, provider=provider,
         )
         self.config = self.agents.config
 
@@ -155,11 +152,11 @@ class StudyAssistantHandler:
                 content=content,
             )
         else:
-            prompt = (
-                f"Provide a comprehensive summary of: {self.topic}\n"
-                f"Audience: {self.knowledge_level} level.\n"
-                f"Goal: {self.learning_goal or 'general understanding'}.\n"
-                "Cover: overview, main concepts, key terms, and takeaways."
+            prompt = self.format_prompt(
+                "topic_summary",
+                topic=self.topic,
+                knowledge_level=self.knowledge_level,
+                learning_goal=self.learning_goal or "general understanding",
             )
         return self._run_agent(agent, prompt)
 
@@ -176,11 +173,11 @@ class StudyAssistantHandler:
                 content=content,
             )
         else:
-            prompt = (
-                f"Generate comprehensive structured study notes for: {self.topic}\n"
-                f"Level: {self.knowledge_level}\n"
-                f"Goal: {self.learning_goal or 'general understanding'}\n"
-                "Use clear headings, bullet points, key terms, and a summary section."
+            prompt = self.format_prompt(
+                "topic_notes",
+                topic=self.topic,
+                knowledge_level=self.knowledge_level,
+                learning_goal=self.learning_goal or "general understanding",
             )
         return self._run_agent(agent, prompt)
 
@@ -195,17 +192,16 @@ class StudyAssistantHandler:
     ) -> str:
         agent = self.agents.quiz_generator_agent()
         rag_ctx = self.full_context(k=10)
-        lang_note = ("Generate the quiz in the SAME language as the content below. Do NOT translate."
-                    if match_content_language else "Generate in English.")
         if rag_ctx:
-            prompt = (
-                f"Generate exactly {num_questions} multiple-choice questions "
-                f"based ONLY on the following content.\n"
-                f"DIFFICULTY: {difficulty_level}\n"
-                f"{lang_note}\n\n"
-                f"CONTENT:\n{rag_ctx}\n\n"
-                "Return ONLY a JSON array, no other text:\n"
-                '[{"question":"...","options":["A","B","C","D"],"answer":"A","explanation":"..."}]'
+            prompt = self.format_prompt(
+                "grounded_quiz",
+                num_questions=num_questions,
+                difficulty_level=difficulty_level,
+                language_instruction=(
+                    "Write the quiz in the language of the source material."
+                    if match_content_language else "Write the quiz in English."
+                ),
+                content=rag_ctx,
             )
         else:
             prompt = self.format_prompt(
@@ -282,7 +278,6 @@ class StudyAssistantHandler:
             knowledge_level=self.knowledge_level,
             learning_goal=self.learning_goal or "general understanding",
             time_available=self.time_available or "flexible",
-            learning_style=self.learning_style or "reading",
         )
         return self._run_agent(agent, prompt)
 
@@ -293,7 +288,6 @@ class StudyAssistantHandler:
             topic=self.topic,
             learning_goal=self.learning_goal or "general understanding",
             knowledge_level=self.knowledge_level,
-            learning_style=self.learning_style or "reading",
         )
         return self._run_agent(agent, prompt)
 
