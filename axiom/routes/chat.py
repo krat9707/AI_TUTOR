@@ -1,20 +1,29 @@
 """Chat threads, messages and in-thread quizzes."""
 
-import traceback
+import re
 import uuid
 
-from flask import jsonify, request
+from flask import current_app, jsonify, request
 
 from ..auth import login_required, owned_session
 from ..handlers import restore_content, session_handler
 from ..markdown import render_session_markdown
-from ..models import Interaction, db
+from ..models import Interaction
+from ..web_db import db
+from ..schemas import ThreadChatRequest, ThreadRenameRequest
+from ..services.errors import ServiceError
+from ..web_input import parse_json
+
+
+def _validate_thread_id(tid):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", tid):
+        raise ServiceError("Invalid thread identifier")
 
 
 @login_required
 def api_get_threads(sid):
     s = owned_session(sid)
-    rows = (Interaction.query
+    rows = (db.session.query(Interaction)
             .filter_by(session_id=s.id)
             .filter(Interaction.thread_id != "")
             .order_by(Interaction.created_at.asc()).all())
@@ -34,8 +43,9 @@ def api_new_thread(sid):
 
 @login_required
 def api_thread_messages(sid, tid):
+    _validate_thread_id(tid)
     s = owned_session(sid)
-    msgs = (Interaction.query
+    msgs = (db.session.query(Interaction)
             .filter_by(session_id=s.id, thread_id=tid)
             .order_by(Interaction.created_at.asc()).all())
     out = []
@@ -52,31 +62,30 @@ def api_thread_messages(sid, tid):
 
 @login_required
 def api_rename_thread(sid, tid):
+    _validate_thread_id(tid)
     s    = owned_session(sid)
-    name = (request.get_json() or {}).get("name", "New Chat")[:120]
-    Interaction.query.filter_by(session_id=s.id, thread_id=tid).update({"thread_name": name})
+    name = parse_json(ThreadRenameRequest).name
+    db.session.query(Interaction).filter_by(session_id=s.id, thread_id=tid).update({"thread_name": name})
     db.session.commit()
     return jsonify({"ok": True})
 
 
 @login_required
 def api_delete_thread(sid, tid):
+    _validate_thread_id(tid)
     s = owned_session(sid)
-    Interaction.query.filter_by(session_id=s.id, thread_id=tid).delete()
+    db.session.query(Interaction).filter_by(session_id=s.id, thread_id=tid).delete()
     db.session.commit()
     return jsonify({"ok": True})
 
 
 @login_required
 def api_chat_message(sid, tid):
+    _validate_thread_id(tid)
     s       = owned_session(sid)
-    h       = session_handler(s)
-    data    = request.get_json() or {}
-    message = data.get("message", "").strip()
-    history = data.get("history", [])
-    tname   = data.get("thread_name", "New Chat")
-    if not message:
-        return jsonify({"ok": False, "error": "Empty message"}), 400
+    data = parse_json(ThreadChatRequest)
+    message, history, tname = data.message, data.history, data.thread_name
+    h = session_handler(s)
 
     # ── Safety net: ensure RAG is loaded for content sessions ─────────
     if h.rag_helper is None or h.rag_helper.count() == 0:
@@ -85,8 +94,8 @@ def api_chat_message(sid, tid):
     try:
         ctx_lines = []
         for m in history[-6:]:
-            role = "Student" if m.get("role") == "user" else "Tutor"
-            ctx_lines.append(f"{role}: {m.get('content','')}")
+            role = "Student" if m.role == "user" else "Tutor"
+            ctx_lines.append(f"{role}: {m.content}")
         ctx = "\n".join(ctx_lines)
         result = h.get_tutoring(student_question=message, context=ctx)
         inter = Interaction(session_id=s.id, kind="chat",
@@ -94,28 +103,35 @@ def api_chat_message(sid, tid):
                             thread_id=tid, thread_name=tname)
         db.session.add(inter)
         db.session.flush()
-        count = Interaction.query.filter_by(session_id=s.id, thread_id=tid).count()
+        count = db.session.query(Interaction).filter_by(session_id=s.id, thread_id=tid).count()
         if count <= 1:
             short = message[:80].strip()
-            Interaction.query.filter_by(session_id=s.id, thread_id=tid).update({"thread_name": short})
+            db.session.query(Interaction).filter_by(session_id=s.id, thread_id=tid).update({"thread_name": short})
             tname = short
         db.session.commit()
         return jsonify({"ok": True, "result": result, "thread_name": tname,
                         "result_html": render_session_markdown(result)})
-    except Exception as e:
-        traceback.print_exc()
-        return jsonify({"ok": False, "error": str(e)}), 500
+    except Exception:
+        db.session.rollback()
+        current_app.logger.warning("Thread generation failed")
+        return jsonify(ok=False, error="Tutor request failed. Please retry."), 502
 
 
 @login_required
 def api_chat_quiz(sid, tid):
+    _validate_thread_id(tid)
     s    = owned_session(sid)
     h    = session_handler(s)
-    data = request.get_json() or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        raise ServiceError("Invalid JSON request")
     hint = data.get("topic", s.topic or "the current topic")
-    n    = int(data.get("num_questions", 5))
+    n = data.get("num_questions", 5)
     diff = data.get("difficulty", "intermediate")
     tname = data.get("thread_name", "New Chat")
+    if (not isinstance(hint, str) or type(n) is not int or not 1 <= n <= 100
+            or not isinstance(diff, str) or not isinstance(tname, str) or len(tname) > 200):
+        raise ServiceError("Invalid quiz fields")
     try:
         result = h.generate_quiz(difficulty_level=diff, focus_areas=hint, num_questions=n)
         inter  = Interaction(session_id=s.id, kind="quiz",
@@ -124,9 +140,10 @@ def api_chat_quiz(sid, tid):
         db.session.add(inter)
         db.session.commit()
         return jsonify({"ok": True, "result": result})
-    except Exception as e:
-        traceback.print_exc()
-        return jsonify({"ok": False, "error": str(e)}), 500
+    except Exception:
+        db.session.rollback()
+        current_app.logger.warning("Thread generation failed")
+        return jsonify(ok=False, error="Tutor request failed. Please retry."), 502
 
 
 def register_routes(app):

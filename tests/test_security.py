@@ -7,7 +7,8 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 from axiom import create_app
-from axiom.models import User, db
+from axiom.models import User
+from axiom.web_db import db
 
 
 class SecurityTests(unittest.TestCase):
@@ -42,10 +43,24 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/auth/logout", headers=headers).status_code, 403)
         self.assertEqual(self.client.post("/api/auth/logout", headers=self.headers("/dashboard")).status_code, 200)
 
+    def test_invalid_input_is_structured_and_does_not_expose_values(self):
+        secret_fixture = "fixture-sensitive-value-" * 100
+        response = self.client.post("/api/auth/register", headers=self.headers(),
+                                    json={"username": ["invalid"], "email": "fixture@example.test", "password": secret_fixture})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("username", response.json["error"])
+        self.assertNotIn(secret_fixture, response.get_data(as_text=True))
+        self.assertEqual(self.register().status_code, 200)
+        headers = self.headers("/dashboard")
+        response = self.client.post("/api/session/create", headers=headers, json={"content_type": "unsupported"})
+        self.assertEqual(response.status_code, 400)
+        response = self.client.post("/api/session/create", headers=headers, json={"topic": {"unexpected": True}})
+        self.assertEqual(response.status_code, 400)
+
     def test_deleted_user_session_is_not_authenticated(self):
         self.assertEqual(self.register().status_code, 200)
         with self.app.app_context():
-            db.session.delete(User.query.one())
+            db.session.delete(db.session.query(User).one())
             db.session.commit()
         self.assertEqual(self.client.get("/api/user/stats").status_code, 401)
         with self.client.session_transaction() as session:
@@ -88,7 +103,7 @@ class SecurityTests(unittest.TestCase):
         get.return_value = Mock(ok=True, json=lambda: {"sub": "fixture-google-id", "email": "fixture@example.test", "email_verified": True})
         self.assertEqual(self.client.get(f"/auth/google/callback?code=fixture&state={state}").status_code, 302)
         with self.app.app_context():
-            self.assertIsNone(User.query.one().google_id)
+            self.assertIsNone(db.session.query(User).one().google_id)
         self.assertEqual(self.client.get("/api/user/stats").status_code, 401)
         self.assertEqual(self.client.get(f"/auth/google/callback?code=fixture&state={state}").status_code, 302)
         self.assertEqual(post.call_count, 1)

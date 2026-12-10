@@ -17,11 +17,11 @@ Say you’re studying for a database exam. Upload your PDF lecture notes, select
 
 ## How it works
 
-Axiom uses **Python, Flask, and SQLite** for the backend. Flask renders **Jinja** templates, **JavaScript** handles interactions, and **PDF.js** displays documents in the browser.
+Axiom uses **Python, Flask, and standalone SQLAlchemy** for the backend. Flask renders **Jinja** templates, **JavaScript** handles interactions, and **PDF.js** displays documents in the browser.
 
 1. **Prepare the material.** Axiom extracts text from PDFs, uses OCR for scanned pages when configured, transcribes audio, and fetches YouTube transcripts. [File uploads](axiom/routes/documents.py) · [YouTube transcripts](axiom/routes/youtube.py)
 2. **Find relevant passages.** When a student asks about a source, Axiom retrieves relevant excerpts and sends them to the selected model with the question. This is retrieval-augmented generation (RAG). Search uses Cloudflare or Voyage embeddings when available and falls back to BM25 keyword search. [Retrieval](axiom/ai/retrieval.py) · [Tutor prompts](axiom/ai/prompts.yaml)
-3. **Save progress.** SQLite stores accounts, sessions, notes, and interactions. Uploaded files and cached indexes are stored on disk so the app can reopen the material later. [Data models](axiom/models.py) · [Session restoration](axiom/handlers.py)
+3. **Save progress.** SQLAlchemy stores accounts, sessions, notes, and interactions in SQLite for local development; PostgreSQL is the target database. Uploaded files and cached indexes are stored on disk so the app can reopen the material later. [Data models](axiom/models.py) · [Session restoration](axiom/handlers.py)
 
 ## Run locally
 
@@ -38,17 +38,42 @@ poetry run python -c "import secrets; print(secrets.token_hex(32))"
 Uncomment `SECRET_KEY` in `.env` and paste the generated key. Add `GROQ_API_KEY` for the default tutor and audio transcription. You can explore the interface without a model key. The template also lists the settings for YouTube transcripts, PDF OCR, Google sign-in, and other providers. [Environment template](.env.example)
 
 ```sh
-poetry run flask --app app run
+# Run schema migrations once before starting (on a backup first for existing data).
+poetry run python -m axiom.migrations upgrade
+poetry run python run.py
 ```
+
+Start the document worker in another terminal in the same project:
+
+```sh
+poetry run python -m axiom.worker
+```
+
+PDF uploads and pasted/uploaded text use this worker. The browser shows job progress and can reopen a pending session after a refresh.
 
 Open Axiom in your browser and create an account to reach the dashboard. [Open the local app](http://127.0.0.1:5000)
 
 ## Tests
 
 ```sh
-poetry run python -m unittest discover -s tests
+poetry run python scripts/test_offline.py
+node --test tests/test_ingestion_client.mjs
 ```
 
 ### HTTP security configuration
 
 Local development defaults to `AXIOM_ENV=development`. Production must explicitly set `AXIOM_ENV=production`, a strong stable `SECRET_KEY`, comma-separated exact `AXIOM_TRUSTED_HOSTS` and HTTPS ingress. If Google sign-in is enabled, specify the registered trusted HTTPS `GOOGLE_REDIRECT_URI`. State-changing browser API requests use `X-CSRF-Token` from the page's meta tag and the shared `axiomFetch` helper. Reload a page after authentication changes to obtain its new session token. These controls are preliminary; the deployment is not yet production-ready. See `docs/architecture/implementation-checkpoints.md` for verified changes and unresolved release gates.
+
+### Database configuration
+
+`DATABASE_URL` defaults to the local `instance/axiom.db` SQLite database. Schema upgrades are explicit, versioned, and transactional; starting the web application does not mutate the schema. Use `poetry run python -m axiom.migrations status` to check it. The initial revision adopts compatible existing SQLite schemas without deleting rows; an inconsistent or unrecognized legacy schema is rejected instead of silently repaired. Back up the SQLite database and its uploads before upgrading.
+
+PostgreSQL uses the `postgresql+psycopg://` dialect. The driver is required before using it. Production requires PostgreSQL with `sslmode=verify-full`, in addition to the HTTP security configuration. Set `DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, and `DB_POOL_TIMEOUT` to size the per-process connection pool. Budget connections across web and worker processes. PostgreSQL DDL compilation is verified; the actual PostgreSQL driver and runtime tests are pending. The installed dependency lock is unchanged.
+
+### Migration rehearsal and document jobs
+
+The relational transfer command `poetry run python -m axiom.migrations copy-sqlite --source /path/to/backup.db` requires an explicitly configured, already-migrated, empty `DATABASE_URL` target. It copies a consistent read-only SQLite snapshot, checks each table's row counts and digests, preserves primary keys/password hashes and refuses a nonempty destination or active ingestion jobs. It does not transfer media or caches; do not perform a live cutover based on relational data alone.
+
+Web and worker must point to the same database and `AXIOM_UPLOAD_DIR` (defaults to the project's `uploads/` path). The current local filesystem spool is private to the service, and not yet a cloud object-store adapter. PDF/TXT jobs report durable queued/running/succeeded/failed/cancelled status, lease/heartbeat, bounded retries, and source-generation fencing. Upload status is restricted to its owning account and session. Terminal staged inputs are reconciled after a grace period. Published-file garbage collection and migration to private cloud storage are still required. New source cache keys include a full content digest and stable account identity; existing legacy cache records have not been migrated. Audio/YouTube use fenced source replacement but remain synchronous.
+
+Liveness: `/health/live`; database readiness: `/health/ready`. These do not measure worker availability or provider health. Do not deploy this interim implementation as a production-ready release.

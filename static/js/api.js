@@ -57,3 +57,33 @@ function axiomMarkdown(value, options = {}) {
   for (const child of template.content.childNodes) copy(child, output);
   return output.innerHTML;
 }
+
+const AXIOM_JOB_WAIT_MS = 15 * 60 * 1000;
+async function axiomWaitForIngestion(sid, jobId, onStatus) {
+  const deadline = Date.now() + AXIOM_JOB_WAIT_MS;
+  let delay = 1000;
+  while (Date.now() < deadline) {
+    try {
+      const response = await axiomFetch(`/api/session/${encodeURIComponent(sid)}/ingestion/${encodeURIComponent(jobId)}`);
+      const data = await response.json();
+      if ([401, 403, 404].includes(response.status)) return {ok: false, error: data.error || 'Document status unavailable.'};
+      if (response.ok) {
+        onStatus?.(data.status);
+        if (data.status === 'succeeded') return data.result || {ok: false, error: 'Document result unavailable.'};
+        if (['failed', 'cancelled'].includes(data.status)) return {ok: false, error: data.error || 'Document processing failed.'};
+      }
+    } catch (_) { /* A transient network error does not cancel the durable job. */ }
+    await new Promise(resolve => setTimeout(resolve, delay));
+    delay = Math.min(5000, delay * 1.5);
+  }
+  return {ok: false, pending: true, error: 'Processing continues in the background. Reopen the session from History.'};
+}
+
+async function axiomSubmitDocument(sid, formData, onStatus) {
+  const response = await axiomFetch(`/api/session/${encodeURIComponent(sid)}/upload_doc`, {
+    method: 'POST', body: formData, headers: {'Prefer': 'respond-async'}
+  });
+  const data = await response.json();
+  if (response.status === 202 && data.job_id) return axiomWaitForIngestion(sid, data.job_id, onStatus);
+  return data;
+}

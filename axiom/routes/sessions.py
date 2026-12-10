@@ -2,40 +2,22 @@
 
 import os
 
-from flask import current_app, jsonify, request
+from flask import current_app, jsonify
 
-from ..ai.providers import accepts_model, get_preferred_model
 from ..auth import current_user, login_required, owned_session
 from ..ai.retrieval import RAGHelper
 from ..source_state import clear_source, source_text
-from ..models import StudySession, db
+from ..web_db import db
+from ..schemas import SessionCreateRequest, NotesRequest
+from ..services import sessions as session_service, jobs
+from ..web_input import parse_json
 
 
 @login_required
 def api_create_session():
-    u    = current_user()
-    data = request.get_json()
-    # Resolve provider + model from user preference, allow request override
-    _pref         = get_preferred_model(u.pref_model_id)
-    _req_provider = data.get("provider") or _pref["provider"]
-    _req_model    = data.get("model")    or _pref["model"]
-    if not isinstance(_req_provider, str) or not isinstance(_req_model, str) or not accepts_model(_req_provider, _req_model):
-        return jsonify({"ok": False, "error": "That tutor provider or model is unavailable."}), 400
-    s    = StudySession(
-        user_id       = u.id,
-        topic         = data.get("topic", ""),
-        category      = data.get("category", ""),
-        knowledge_lvl = data.get("knowledge_level", ""),
-        learning_goal = data.get("learning_goal", ""),
-        time_avail    = data.get("time_available", ""),
-        style         = data.get("learning_style", ""),
-        provider      = _req_provider,
-        model         = _req_model,
-        content_type  = data.get("content_type", "topic"),
-    )
-    db.session.add(s)
+    study = session_service.create(db.session, current_user(), parse_json(SessionCreateRequest))
     db.session.commit()
-    return jsonify({"ok": True, "sid": s.sid})
+    return jsonify({"ok": True, "sid": study.sid})
 
 
 @login_required
@@ -44,6 +26,8 @@ def api_session_data(sid):
     # Compute a source-based chunk count without initiating paid inference.
     # Exact persisted index metadata will replace this in the storage milestone.
     doc_count = len(RAGHelper()._split(source_text(s)))
+    job = jobs.latest_job(db.session, s.id)
+    ingestion = {"job_id": job.id, "status": job.status, "error_code": job.error_code} if job and job.generation == s.source_generation else None
     return jsonify({
         "sid":           s.sid,
         "topic":         s.topic,
@@ -61,7 +45,8 @@ def api_session_data(sid):
         "pdf_filename":  s.pdf_filename,
         "content_type":  s.content_type,
         "doc_count":     doc_count,
-        "created_at":    s.created_at.strftime("%b %d, %Y"),
+        "ingestion":     ingestion,
+        "created_at":    s.created_at.strftime("%b %d, %Y") if s.created_at else "",
     })
 
 
@@ -69,10 +54,7 @@ def api_session_data(sid):
 def api_save_user_notes(sid):
     """Save user-typed notes to the session (used by audio & text sessions)."""
     s    = owned_session(sid)
-    data = request.get_json(silent=True)
-    if not isinstance(data, dict) or not isinstance(data.get("notes"), str):
-        return jsonify(ok=False, error="Notes must be text"), 400
-    s.notes = data["notes"]
+    s.notes = parse_json(NotesRequest).notes
     db.session.commit()
     return jsonify({"ok": True})
 
@@ -80,12 +62,15 @@ def api_save_user_notes(sid):
 @login_required
 def api_clear_docs(sid):
     s = owned_session(sid)
+    jobs.supersede(db.session, s)
+    db.session.refresh(s)
     filename = s.pdf_filename
+    figures = s.figures_filename
     clear_source(s)
     db.session.commit()
     # Remove only session-owned files after the authoritative clear commits;
     # never delete the shared content-addressed index from a session operation.
-    _remove_session_files(sid, filename)
+    _remove_session_files(sid, filename, figures)
 
     return jsonify({"ok": True})
 
@@ -94,16 +79,22 @@ def api_clear_docs(sid):
 def api_delete_session(sid):
     s = owned_session(sid)
 
+    jobs.supersede(db.session, s)
+    db.session.refresh(s)
     filename = s.pdf_filename
+    figures = s.figures_filename
     db.session.delete(s)
     db.session.commit()
-    _remove_session_files(sid, filename)
+    _remove_session_files(sid, filename, figures)
     return jsonify({"ok": True})
 
 
-def _remove_session_files(sid, filename):
+def _remove_session_files(sid, filename, figures):
     uploads = current_app.config["UPLOAD_FOLDER"]
-    names = [f"{sid}_figures.json"]
+    names = []
+    figure_name = figures if figures is not None else f"{sid}_figures.json"
+    if figure_name and figure_name.startswith(f"{sid}_") and os.path.basename(figure_name) == figure_name:
+        names.append(figure_name)
     if filename and filename.startswith(f"{sid}_") and os.path.basename(filename) == filename:
         names.append(filename)
     for name in names:

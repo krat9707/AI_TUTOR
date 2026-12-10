@@ -304,5 +304,6 @@
 <div class="toast" id="toast"></div>
 <script src="{{ url_for('static', filename='js/reader.js', v=3) }}"></script>
 {% if is_audio %}<script src="{{ url_for('static', filename='js/audio_player.js') }}"></script>{% else %}<script src="{{ url_for('static', filename='js/read_aloud.js') }}"></script>{% endif %}
+  <script src="{{ url_for('static', filename='js/ingestion_status.js') }}"></script>
 </body>
 </html>

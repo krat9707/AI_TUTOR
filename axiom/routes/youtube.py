@@ -3,16 +3,20 @@
 import traceback
 import hashlib
 import json
+import math
 import os
 import re
+from urllib.parse import parse_qs, urlsplit
 
 import requests
 from flask import abort, jsonify, request
 
 from ..auth import current_user, login_required, owned_session
 from ..handlers import new_index, session_handler
-from ..models import db
+from ..web_db import db
 from ..source_state import invalidate_source_artifacts
+from ..services import jobs
+from ..services.document_ingestion import source_key
 
 
 def _get_pool_keys():
@@ -34,9 +38,11 @@ def _try_supadata_key(api_key, video_id):
         elif r.status_code == 401:
             raise RuntimeError("INVALID_KEY")
         else:
-            raise RuntimeError(f"Supadata error {r.status_code}: {r.text}")
-    except requests.exceptions.RequestException as e:
-        raise RuntimeError(f"Network error: {e}")
+            raise RuntimeError("TRANSCRIPT_PROVIDER_ERROR")
+    except requests.exceptions.RequestException:
+        raise RuntimeError("TRANSCRIPT_NETWORK_ERROR") from None
+    except ValueError:
+        raise RuntimeError("TRANSCRIPT_PROVIDER_ERROR") from None
 
 
 def _fetch_yt_transcript(video_id, user):
@@ -62,137 +68,106 @@ def _fetch_yt_transcript(video_id, user):
     raise RuntimeError("QUOTA_EXHAUSTED")
 
 
+def _video_id(url):
+    if not isinstance(url, str) or len(url) > 2048:
+        return None
+    try:
+        parsed = urlsplit(url.strip())
+        if (parsed.scheme not in {"http", "https"} or parsed.username or parsed.password
+                or parsed.port not in {None, 80, 443}):
+            return None
+        host = parsed.hostname
+        path = parsed.path.strip("/").split("/")
+        if host == "youtu.be" and len(path) == 1:
+            candidate = path[0]
+        elif host in {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}:
+            if path == ["watch"]:
+                candidate = parse_qs(parsed.query).get("v", [""])[0]
+            elif len(path) == 2 and path[0] in {"embed", "shorts", "live"}:
+                candidate = path[1]
+            else:
+                return None
+        else:
+            return None
+        return candidate if re.fullmatch(r"[A-Za-z0-9_-]{11}", candidate) else None
+    except ValueError:
+        return None
+
+
 @login_required
 def api_add_youtube(sid):
-    """Fetch YouTube transcript using Supadata."""
-
-    u    = current_user()
-    s    = owned_session(sid)
-    data = request.get_json() or {}
-    url  = data.get("url", "").strip()
-
-    print(f"[YT] url received: {repr(url)}", flush=True)
-
-    if not url:
-        return jsonify({"ok": False, "error": "No URL received by server."}), 400
-
-    # ── Extract video ID ───────────────────────────────────────────────────
-    patterns = [
-        r"(?:v=)([A-Za-z0-9_-]{11})",
-        r"youtu\.be/([A-Za-z0-9_-]{11})",
-        r"embed/([A-Za-z0-9_-]{11})",
-        r"shorts/([A-Za-z0-9_-]{11})",
-        r"live/([A-Za-z0-9_-]{11})",
-    ]
-    video_id = None
-    for p in patterns:
-        m = re.search(p, url)
-        if m:
-            video_id = m.group(1)
-            break
-
-    print(f"[YT] video_id: {repr(video_id)}", flush=True)
-
+    """Fetch and index YouTube content; fence publication against source replacement."""
+    user = current_user()
+    study = owned_session(sid)
+    data = request.get_json(silent=True)
+    video_id = _video_id(data.get("url")) if isinstance(data, dict) else None
     if not video_id:
-        return jsonify({
-            "ok": False,
-            "error": f"Could not extract a video ID from URL: {url!r}. Supported formats: youtube.com/watch?v=ID, youtu.be/ID, shorts/ID, live/ID"
-        }), 400
-
-    transcript_text = None
-    key_source = None
-
-    try:
-        t_data, key_source = _fetch_yt_transcript(video_id, u)
-
-        # t_data could be {"content": [...]} or directly [...]
-        if isinstance(t_data, dict) and "content" in t_data:
-            chunks_or_text = t_data["content"]
-        else:
-            chunks_or_text = t_data
-
-        if isinstance(chunks_or_text, list):
-            # Normalize chunks to always have "text" and "start" (in seconds)
-            normalized_chunks = []
-            for c in chunks_or_text:
-                if isinstance(c, dict):
-                    text = c.get("text", c.get("content", str(c)))
-                    start = 0.0
-                    try:
-                        if "offset" in c:
-                            start = float(c["offset"]) / 1000.0
-                        elif "start" in c:
-                            start = float(c["start"])
-                    except (ValueError, TypeError):
-                        pass
-
-                    normalized_chunks.append({"text": text, "start": start})
-                else:
-                    normalized_chunks.append({"text": str(c), "start": 0})
-
-            s.transcript_json = json.dumps(normalized_chunks)
-            transcript_text = " ".join([c["text"] for c in normalized_chunks])
-        else:
-            # It's a single string
-            transcript_text = str(chunks_or_text)
-            s.transcript_json = json.dumps([{"text": transcript_text, "start": 0}])
-
-    except RuntimeError as e:
-        err = str(e)
-        print(f"[YT] Caught RuntimeError: {err}", flush=True)
-        if err in ("QUOTA_EXHAUSTED", "USER_KEY_EXHAUSTED"):
-            return jsonify({"ok": False, "error_code": err, "error": "Transcript quota exhausted."}), 429
-        return jsonify({"ok": False, "error": err}), 422
-
-    if not transcript_text:
-        print("[YT] Transcript content was empty.", flush=True)
-        abort(500)
-
-    # ── Persist transcript to DB NOW (before RAG) so restart always works ──
-    # Cache identity follows actual transcript content, not only video ID.
-    new_key = hashlib.sha256((video_id + "\0" + transcript_text).encode()).hexdigest()
-    if s.embed_key != new_key or s.content_type != "youtube":
-        invalidate_source_artifacts(s)
-        s.video_title = ""
-    s.pdf_filename = ""
-    s.raw_text     = transcript_text
-    s.youtube_url  = url
-    s.youtube_id   = video_id
-    s.content_type = "youtube"
-    s.embed_key = new_key
+        return jsonify(ok=False, error="Enter a valid YouTube video URL"), 400
+    canonical = f"https://www.youtube.com/watch?v={video_id}"
+    owner_identity = user.uid or sid
+    session_id = study.id
+    old_title = study.video_title if study.youtube_id == video_id else ""
+    generation = jobs.supersede(db.session, study)
     db.session.commit()
-
-    # ── Index into RAG ─────────────────────────────────────────────────────
-    print("[YT] Indexing transcript into RAG...", flush=True)
-    ok = False
+    try:
+        payload, key_source = _fetch_yt_transcript(video_id, user)
+    except RuntimeError as error:
+        code = str(error)
+        if code in {"QUOTA_EXHAUSTED", "USER_KEY_EXHAUSTED"}:
+            return jsonify(ok=False, error_code=code, error="Transcript quota exhausted."), 429
+        return jsonify(ok=False, error="Transcript provider unavailable. Please retry."), 422
+    content = payload.get("content") if isinstance(payload, dict) else payload
+    chunks = []
+    if isinstance(content, list):
+        for item in content:
+            if isinstance(item, str):
+                chunks.append({"text": item, "start": 0})
+            elif isinstance(item, dict):
+                value = item.get("text", item.get("content"))
+                if not isinstance(value, str):
+                    continue
+                try:
+                    start = float(item["offset"]) / 1000 if "offset" in item else float(item.get("start", 0))
+                    if not math.isfinite(start) or start < 0:
+                        start = 0
+                except (TypeError, ValueError):
+                    start = 0
+                chunks.append({"text": value, "start": start})
+    elif isinstance(content, str):
+        chunks = [{"text": content, "start": 0}]
+    transcript = " ".join(item["text"] for item in chunks).strip()
+    if not transcript:
+        return jsonify(ok=False, error="Transcript content was empty"), 422
+    key = source_key(owner_identity, "youtube:" + hashlib.sha256((video_id + "\0" + transcript).encode()).hexdigest())
     try:
         index = new_index()
-        index.load_raw(transcript_text, source_key=s.embed_key)
-        ok = bool(index.count())
-    except Exception as e:
-        print(f"[YT] RAG indexing failed (non-fatal): {e}", flush=True)
-        ok = False
-
-    if ok:
-        # Try to grab video title via oEmbed (no auth required)
-        if not s.video_title:
-            try:
-                oembed_url = f"https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v={video_id}&format=json"
-                resp = requests.get(oembed_url, timeout=8)
-                if resp.status_code == 200:
-                    s.video_title = resp.json().get("title", "")[:300]
-            except Exception as ce:
-                print(f"[YT] Title fetch skipped: {ce}", flush=True)
-        db.session.commit()
-
-    print(f"[YT] Done. ok={ok}, key_source={key_source}", flush=True)
-    return jsonify({
-        "ok": ok,
-        "video_id": video_id,
-        "key_source": key_source,
-        "transcript_length": len(transcript_text),
-        "chunks": index.count() if ok else 0,
-    })
+        index.load_from_cache_or_raw(transcript, source_key=key)
+    except Exception:
+        return jsonify(ok=False, error="Transcript indexing failed. Please retry."), 502
+    title = old_title
+    if not title:
+        try:
+            response = requests.get("https://www.youtube.com/oembed", params={"url": canonical, "format": "json"}, timeout=8)
+            info = response.json() if response.status_code == 200 else None
+            if isinstance(info, dict) and isinstance(info.get("title"), str):
+                title = info["title"][:300]
+        except (requests.RequestException, ValueError, TypeError):
+            pass
+    study = jobs.lock_generation(db.session, session_id, generation)
+    if study.embed_key != key or study.content_type != "youtube":
+        invalidate_source_artifacts(study)
+    study.pdf_filename = ""
+    study.figures_filename = ""
+    study.raw_text = transcript
+    study.transcript_json = json.dumps(chunks)
+    study.youtube_url = canonical
+    study.youtube_id = video_id
+    study.video_title = title
+    study.content_type = "youtube"
+    study.embed_key = key
+    db.session.commit()
+    return jsonify(ok=True, video_id=video_id, key_source=key_source,
+                   transcript_length=len(transcript), chunks=index.count())
 
 
 @login_required

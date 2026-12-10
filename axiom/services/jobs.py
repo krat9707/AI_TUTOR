@@ -1,0 +1,173 @@
+"""Durable queue leases and fenced publication; no web-framework dependency."""
+from dataclasses import dataclass
+from datetime import timedelta
+from uuid import uuid4
+
+from sqlalchemy import and_, or_, select, text, update
+from sqlalchemy.orm import Session
+
+from ..database import Database
+from ..models import IngestionJob, StudySession, User, utc_now
+from .errors import ServiceError
+
+LEASE_SECONDS = 900
+MAX_ATTEMPTS = 3
+ACTIVE = ("queued", "running")
+
+
+@dataclass(frozen=True)
+class Claim:
+    job_id: str
+    session_id: int
+    sid: str
+    user_id: int
+    owner_identity: str
+    generation: int
+    name: str
+    digest: str
+    size: int
+    token: str
+    attempt: int
+
+
+def supersede(db: Session, study: StudySession) -> int:
+    """Reserve a new source generation and cancel older active jobs atomically."""
+    generation = db.execute(update(StudySession).where(StudySession.id == study.id)
+                            .values(source_generation=StudySession.source_generation + 1)
+                            .returning(StudySession.source_generation)).scalar_one_or_none()
+    if generation is None:
+        raise ServiceError("Not found", 404)
+    db.execute(update(IngestionJob).where(IngestionJob.session_id == study.id, IngestionJob.status.in_(ACTIVE))
+               .values(status="cancelled", lease_token=None, lease_until=None, error_code="superseded", updated_at=utc_now()))
+    return generation
+
+
+def enqueue(db: Session, study: StudySession, job_id: str, name: str, digest: str, size: int) -> IngestionJob:
+    generation = supersede(db, study)
+    job = IngestionJob(id=job_id, session_id=study.id, generation=generation,
+                       input_name=name, input_digest=digest, input_size=size)
+    db.add(job)
+    db.flush()
+    return job
+
+
+def _write_lock(db: Session):
+    # A SQLite worker serializes short claim/publication transactions. PostgreSQL
+    # uses row locks and SKIP LOCKED so independent consumers can proceed.
+    if db.get_bind().dialect.name == "sqlite":
+        db.execute(text("BEGIN IMMEDIATE"))
+
+
+def claim(database: Database, job_id: str | None = None) -> Claim | None:
+    now = utc_now()
+    with database.transaction() as db:
+        _write_lock(db)
+        db.execute(update(IngestionJob).where(IngestionJob.status == "running", IngestionJob.lease_until <= now,
+                                              IngestionJob.attempts >= MAX_ATTEMPTS)
+                   .values(status="failed", error_code="attempts_exhausted", lease_token=None, lease_until=None, updated_at=now))
+        ready = or_(and_(IngestionJob.status == "queued", IngestionJob.available_at <= now),
+                    and_(IngestionJob.status == "running", IngestionJob.lease_until <= now))
+        query = select(IngestionJob).where(ready, IngestionJob.attempts < MAX_ATTEMPTS)
+        if job_id:
+            query = query.where(IngestionJob.id == job_id)
+        query = query.order_by(IngestionJob.created_at, IngestionJob.id).limit(1)
+        if db.get_bind().dialect.name == "postgresql":
+            query = query.with_for_update(skip_locked=True)
+        job = db.scalar(query)
+        if job is None:
+            return None
+        study = db.get(StudySession, job.session_id)
+        if study is None or study.source_generation != job.generation:
+            job.status = "cancelled"
+            job.error_code = "superseded"
+            job.lease_token = None
+            job.lease_until = None
+            job.updated_at = now
+            return None
+        job.status = "running"
+        job.error_code = None
+        job.attempts += 1
+        job.lease_token = str(uuid4())
+        job.lease_until = now + timedelta(seconds=LEASE_SECONDS)
+        job.updated_at = now
+        owner = db.get(User, study.user_id)
+        return Claim(job.id, study.id, study.sid, study.user_id, owner.uid if owner and owner.uid else study.sid, job.generation,
+                     job.input_name, job.input_digest, job.input_size, job.lease_token, job.attempts)
+
+
+def renew(database: Database, work: Claim) -> bool:
+    now = utc_now()
+    with database.transaction() as db:
+        result = db.execute(update(IngestionJob).where(IngestionJob.id == work.job_id,
+                            IngestionJob.status == "running", IngestionJob.lease_token == work.token,
+                            IngestionJob.lease_until > now)
+                           .values(lease_until=now + timedelta(seconds=LEASE_SECONDS), updated_at=now))
+        return result.rowcount == 1
+
+
+def _locked(db: Session, work: Claim):
+    # Always acquire locks in source -> job order, same as supersede().
+    _write_lock(db)
+    study = db.scalar(select(StudySession).where(StudySession.id == work.session_id).with_for_update())
+    job = db.scalar(select(IngestionJob).where(IngestionJob.id == work.job_id).with_for_update())
+    if (study is None or job is None or study.source_generation != work.generation or job.generation != work.generation
+            or job.status != "running" or job.lease_token != work.token or not job.lease_until or job.lease_until <= utc_now()):
+        return None, None
+    return study, job
+
+
+def complete(database: Database, work: Claim, update_source, result_json: str) -> bool:
+    """Atomically publish source metadata and mark success only for the current lease."""
+    with database.transaction() as db:
+        study, job = _locked(db, work)
+        if job is None:
+            return False
+        update_source(study)
+        job.status = "succeeded"
+        job.result_json = result_json
+        job.error_code = None
+        job.lease_token = None
+        job.lease_until = None
+        job.updated_at = utc_now()
+        return True
+
+
+def fail(database: Database, work: Claim, code: str, retry: bool) -> str | None:
+    with database.transaction() as db:
+        _, job = _locked(db, work)
+        if job is None:
+            return None
+        now = utc_now()
+        job.error_code = code
+        job.lease_token = None
+        job.lease_until = None
+        job.updated_at = now
+        if retry and job.attempts < MAX_ATTEMPTS:
+            job.status = "queued"
+            job.available_at = now + timedelta(seconds=5 * 2 ** (job.attempts - 1))
+        else:
+            job.status = "failed"
+        return job.status
+
+
+def get_owned_job(db: Session, user_id: int, sid: str, job_id: str) -> IngestionJob:
+    job = db.scalar(select(IngestionJob).join(StudySession, StudySession.id == IngestionJob.session_id)
+                    .where(IngestionJob.id == job_id, StudySession.sid == sid, StudySession.user_id == user_id))
+    if job is None:
+        raise ServiceError("Job not found", 404)
+    return job
+
+
+def lock_generation(db: Session, session_id: int, generation: int) -> StudySession:
+    """Guard publication by synchronous audio/YouTube paths during their transition."""
+    _write_lock(db)
+    study = db.scalar(select(StudySession).where(StudySession.id == session_id,
+                      StudySession.source_generation == generation).with_for_update().execution_options(populate_existing=True))
+    if study is None:
+        raise ServiceError("Source was replaced or cleared while processing", 409)
+    return study
+
+
+def latest_job(db: Session, session_id: int):
+    return db.scalar(select(IngestionJob).where(IngestionJob.session_id == session_id)
+                     .order_by(IngestionJob.generation.desc()).limit(1))

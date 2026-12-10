@@ -1,10 +1,12 @@
 """Page rendering, session views and health checks."""
 
 from flask import current_app, jsonify, redirect, render_template, url_for
+from ..migrations import assert_current
 
 from ..ai.providers import available_models
 from ..auth import current_user, owned_session
-from ..models import Interaction, StudySession, db
+from ..models import Interaction, StudySession
+from ..web_db import db
 
 
 def landing():
@@ -31,7 +33,7 @@ def dashboard():
     u = current_user()
     if not u:
         return redirect(url_for("login_page"))
-    sessions = (StudySession.query
+    sessions = (db.session.query(StudySession)
                 .filter_by(user_id=u.id)
                 .order_by(StudySession.created_at.desc())
                 .limit(10).all())
@@ -60,7 +62,7 @@ def session_view(sid):
         except Exception:
             current_app.logger.exception("Could not render reader for session %s", sid)
 
-    messages = (Interaction.query.filter_by(session_id=s.id, kind="chat")
+    messages = (db.session.query(Interaction).filter_by(session_id=s.id, kind="chat")
                 .order_by(Interaction.created_at.asc()).all())
     return render_template("session.html", user=u, session=s, messages=messages)
 
@@ -77,7 +79,7 @@ def history():
     u = current_user()
     if not u:
         return redirect(url_for("login_page"))
-    sessions = (StudySession.query
+    sessions = (db.session.query(StudySession)
                 .filter_by(user_id=u.id)
                 .order_by(StudySession.created_at.desc()).all())
     return render_template("history.html", user=u, sessions=sessions)
@@ -87,7 +89,7 @@ def profile():
     u = current_user()
     if not u:
         return redirect(url_for("login_page"))
-    total_sessions = StudySession.query.filter_by(user_id=u.id).count()
+    total_sessions = db.session.query(StudySession).filter_by(user_id=u.id).count()
     total_interactions = (db.session.query(Interaction)
                           .join(StudySession)
                           .filter(StudySession.user_id == u.id).count())
@@ -98,6 +100,18 @@ def profile():
 
 def ping():
     return "ok"
+
+
+def health_live():
+    return jsonify(status="ok")
+
+
+def health_ready():
+    try:
+        assert_current(db.engine)
+    except Exception:
+        return jsonify(status="unavailable"), 503
+    return jsonify(status="ready")
 
 
 def register_routes(app):
@@ -111,3 +125,5 @@ def register_routes(app):
     app.add_url_rule("/history", view_func=history)
     app.add_url_rule("/profile", view_func=profile)
     app.add_url_rule("/ping", view_func=ping)
+    app.add_url_rule("/health/live", view_func=health_live)
+    app.add_url_rule("/health/ready", view_func=health_ready)

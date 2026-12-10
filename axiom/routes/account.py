@@ -9,12 +9,15 @@ import uuid
 from urllib.parse import urlencode
 
 from flask import current_app, jsonify, redirect, request, session, url_for
-from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 
-from ..ai.providers import available_models, get_doc_models, get_model
+from ..ai.providers import available_models, get_doc_models
 from ..auth import current_user, login_required
-from ..models import Interaction, StudySession, User, db
+from ..models import Interaction, StudySession, User
+from ..web_db import db
+from ..schemas import RegisterRequest, LoginRequest, ProfileRequest, ModelRequest
+from ..services import accounts
+from ..web_input import parse_json
 
 
 def get_google_redirect_uri() -> str:
@@ -27,48 +30,19 @@ def get_google_redirect_uri() -> str:
 
 
 def api_register():
-    data = request.get_json()
-    if not data:
-        return jsonify({"error": "No data"}), 400
-    username  = data.get("username", "").strip()
-    email     = data.get("email", "").strip().lower()
-    password  = data.get("password", "")
-    full_name = data.get("full_name", "").strip()
-    if not all([username, email, password]):
-        return jsonify({"error": "All fields required"}), 400
-    if len(password) < 6:
-        return jsonify({"error": "Password must be at least 6 characters"}), 400
-    if User.query.filter_by(username=username).first():
-        return jsonify({"error": "Username already taken"}), 409
-    if User.query.filter_by(email=email).first():
-        return jsonify({"error": "Email already registered"}), 409
-    u = User(username=username, email=email,
-             password=generate_password_hash(password),
-             full_name=full_name,
-             avatar_seed=str(uuid.uuid4()))
-    db.session.add(u)
+    user = accounts.register(db.session, parse_json(RegisterRequest))
     db.session.commit()
     session.clear()
     session.permanent = True
-    session["user_id"] = u.id
+    session["user_id"] = user.id
     return jsonify({"ok": True, "redirect": "/dashboard"})
 
 
 def api_login():
-    data = request.get_json()
-    identifier = data.get("identifier", "").strip()
-    password   = data.get("password", "")
-    u = (User.query.filter_by(username=identifier).first() or
-         User.query.filter_by(email=identifier).first())
-    if not u:
-        return jsonify({"error": "Invalid credentials"}), 401
-    if not u.password:
-        return jsonify({"error": "This account uses Google sign-in. Please click 'Continue with Google'."}), 401
-    if not check_password_hash(u.password, password):
-        return jsonify({"error": "Invalid credentials"}), 401
+    user = accounts.authenticate(db.session, parse_json(LoginRequest))
     session.clear()
     session.permanent = True
-    session["user_id"] = u.id
+    session["user_id"] = user.id
     return jsonify({"ok": True, "redirect": "/dashboard"})
 
 
@@ -147,17 +121,17 @@ def google_callback():
         return redirect(url_for("login_page"))
 
     # ── Find or create user ────────────────────────────────────────────────────
-    u = User.query.filter_by(google_id=google_id).first()
+    u = db.session.query(User).filter_by(google_id=google_id).first()
     if not u:
         # Email equality is not proof of control of an existing Axiom account.
-        if User.query.filter_by(email=email).first():
+        if db.session.query(User).filter_by(email=email).first():
             return redirect(url_for("login_page"))
         else:
             # Create a new account
             base = email.split("@")[0]
             username = base
             counter  = 1
-            while User.query.filter_by(username=username).first():
+            while db.session.query(User).filter_by(username=username).first():
                 username = f"{base}{counter}"
                 counter += 1
             u = User(
@@ -179,19 +153,7 @@ def google_callback():
 
 @login_required
 def api_update_profile():
-    u = current_user()
-    data = request.get_json()
-    full_name = data.get("full_name", "").strip()
-    if full_name:
-        u.full_name = full_name
-    new_pw = data.get("new_password", "").strip()
-    if new_pw:
-        if len(new_pw) < 6:
-            return jsonify({"error": "Password too short"}), 400
-        current_pw = data.get("current_password", "")
-        if not check_password_hash(u.password, current_pw):
-            return jsonify({"error": "Current password incorrect"}), 401
-        u.password = generate_password_hash(new_pw)
+    accounts.update_profile(current_user(), parse_json(ProfileRequest))
     db.session.commit()
     return jsonify({"ok": True})
 
@@ -239,11 +201,11 @@ def api_supadata_key():
 @login_required
 def api_user_stats():
     u = current_user()
-    total_s = StudySession.query.filter_by(user_id=u.id).count()
+    total_s = db.session.query(StudySession).filter_by(user_id=u.id).count()
     total_i = (db.session.query(Interaction)
                .join(StudySession)
                .filter(StudySession.user_id == u.id).count())
-    recent = (StudySession.query.filter_by(user_id=u.id)
+    recent = (db.session.query(StudySession).filter_by(user_id=u.id)
               .order_by(StudySession.created_at.desc()).limit(3).all())
     return jsonify({
         "total_sessions":     total_s,
@@ -251,7 +213,7 @@ def api_user_stats():
         "recent": [{"sid": s.sid, "topic": s.topic,
                     "category": s.category,
                     "content_type": s.content_type,
-                    "date": s.created_at.strftime("%b %d")} for s in recent],
+                    "date": s.created_at.strftime("%b %d") if s.created_at else ""} for s in recent],
     })
 
 
@@ -262,20 +224,10 @@ def api_doc_models():
 
 @login_required
 def api_set_model():
-    """Save the user's preferred model selection."""
-    u    = current_user()
-    data = request.get_json() or {}
-    mid  = data.get("model_id", "").strip()
-    m    = get_model(mid)
-    if not m:
-        return jsonify({"ok": False, "error": "Unknown model"}), 400
-    u.pref_model_id = m["id"]
-    # Persist the global model change for existing sessions so that every
-    # replica observes it. Creation-time overrides remain until the next switch.
-    StudySession.query.filter_by(user_id=u.id).update({"provider": m["provider"], "model": m["model"]})
+    """Persist the global model choice in the same transaction as existing sessions."""
+    model = accounts.select_model(db.session, current_user(), parse_json(ModelRequest).model_id)
     db.session.commit()
-
-    return jsonify({"ok": True, "model_id": m["id"], "label": m["label"]})
+    return jsonify({"ok": True, "model_id": model["id"], "label": model["label"]})
 
 
 @login_required

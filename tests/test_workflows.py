@@ -25,8 +25,11 @@ from axiom.ai.reranking import rerank
 from axiom.ai.retrieval import RAGHelper
 from axiom.handlers import session_handler
 from axiom.media import transcribe_audio
-from axiom.models import StudySession, db
+from axiom.models import StudySession, User
+from axiom.web_db import db
 from axiom.ocr import ocr_pdf
+from axiom.services.document_ingestion import source_key
+from pypdf import PdfWriter
 
 
 class CSRFClient(FlaskClient):
@@ -108,7 +111,7 @@ class StudyWorkflowTests(unittest.TestCase):
 
         restarted = self.new_app()
         with restarted.app_context():
-            study = StudySession.query.filter_by(sid=sid).one()
+            study = db.session.query(StudySession).filter_by(sid=sid).one()
             self.assertEqual((study.content_type, study.notes), ("text", "Review lesson"))
             handler = session_handler(study)
             self.assertEqual(handler.provider, "openrouter")
@@ -123,20 +126,20 @@ class StudyWorkflowTests(unittest.TestCase):
         url = f"/api/session/{sid}"
         self.assertTrue(ca.post(f"{url}/upload_doc", data={"file": (io.BytesIO(b"Initial algebra"), "first.txt")}).json["ok"])
         with b.app_context():
-            first = session_handler(StudySession.query.filter_by(sid=sid).one())
+            first = session_handler(db.session.query(StudySession).filter_by(sid=sid).one())
             self.assertEqual(first.provider, "groq")
             self.assertEqual(first.rag_helper.source_text, "Initial algebra")
         self.assertTrue(ca.post("/api/user/model", json={"model_id": "openrouter_free"}).json["ok"])
         self.assertTrue(ca.post(f"{url}/save_notes", json={"notes": "Keep my own notes"}).json["ok"])
         self.assertTrue(ca.post(f"{url}/upload_doc", data={"file": (io.BytesIO(b"Replacement geometry"), "second.txt")}).json["ok"])
         with b.app_context():
-            second = session_handler(StudySession.query.filter_by(sid=sid).one())
+            second = session_handler(db.session.query(StudySession).filter_by(sid=sid).one())
             self.assertEqual(second.provider, "openrouter")
             self.assertEqual(second.rag_helper.source_text, "Replacement geometry")
         self.assertGreater(cb.get(f"{url}/data").json["doc_count"], 0)
         self.assertTrue(ca.post(f"{url}/clear_docs").json["ok"])
         with self.new_app().app_context():
-            study = StudySession.query.filter_by(sid=sid).one()
+            study = db.session.query(StudySession).filter_by(sid=sid).one()
             self.assertEqual(study.content_type, "topic")
             self.assertFalse(study.raw_text or study.embed_key or study.transcript_json)
             self.assertEqual(study.notes, "Keep my own notes")
@@ -151,7 +154,7 @@ class StudyWorkflowTests(unittest.TestCase):
         self.register_student(client)
         sid = client.post("/api/session/create", json={"topic": "Fixture", "provider": "openrouter", "model": "openrouter/free"}).json["sid"]
         with self.new_app().app_context():
-            self.assertEqual(session_handler(StudySession.query.filter_by(sid=sid).one()).provider, "openrouter")
+            self.assertEqual(session_handler(db.session.query(StudySession).filter_by(sid=sid).one()).provider, "openrouter")
 
     def test_study_prompts_inject_session_details_and_source_text(self):
         client = self.new_app().test_client()
@@ -232,7 +235,9 @@ class StudyWorkflowTests(unittest.TestCase):
 
     def test_migrate_old_session_and_restore_timestamped_transcript(self):
         with closing(sqlite3.connect(self.root / "study.db")) as conn, conn:
-            conn.execute("CREATE TABLE study_session (id INTEGER PRIMARY KEY, sid TEXT, user_id INTEGER, transcript_json TEXT)")
+            conn.execute('CREATE TABLE "user" (id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, email TEXT NOT NULL UNIQUE, password TEXT NOT NULL)')
+            conn.execute('INSERT INTO "user" (id, username, email, password) VALUES (1, ?, ?, ?)', ("old-student", "old@example.test", "fixture-hash"))
+            conn.execute('CREATE TABLE study_session (id INTEGER PRIMARY KEY, sid TEXT UNIQUE, user_id INTEGER NOT NULL REFERENCES "user"(id), transcript_json TEXT)')
             conn.execute("INSERT INTO study_session VALUES (1, 'older-session', 1, ?)",
                          (json.dumps([{"text": "First lesson", "start": 0}]),))
         with self.new_app().app_context():
@@ -245,15 +250,21 @@ class StudyWorkflowTests(unittest.TestCase):
         client = self.new_app().test_client()
         self.register_student(client)
         # Fixture uses the on-disk layout written by earlier versions of the app.
-        pdf_bytes = b"cached-pdf-fixture"
-        key = sha256(pdf_bytes).hexdigest()[:16]
+        writer = PdfWriter()
+        writer.add_blank_page(width=72, height=72)
+        pdf = io.BytesIO()
+        writer.write(pdf)
+        pdf_bytes = pdf.getvalue()
+        with client.application.app_context():
+            user = db.session.query(User).one()
+            key = source_key(user.uid, sha256(pdf_bytes).hexdigest())
         uploads = Path(self.config["UPLOAD_FOLDER"])
         cached = uploads / f"embed_{key}.npz"
         np.savez_compressed(cached, chunks=np.array(["cached lesson"]),
                             embeddings=np.ones((1, 4), dtype=np.float32), text_hash=np.array([key]))
         sid = client.post("/api/session/create", json={"topic": "Cached PDF"}).json["sid"]
-        with patch("axiom.routes.documents.ocr_pdf") as ocr, \
-             patch("axiom.routes.documents.read_pdf_text", return_value="PDF text"):
+        with patch("axiom.services.document_ingestion.ocr_pdf") as ocr, \
+             patch("axiom.services.document_ingestion.read_pdf_text", return_value="PDF text"):
             response = client.post(f"/api/session/{sid}/upload_doc",
                                    data={"file": (io.BytesIO(pdf_bytes), "lesson.pdf")})
         self.assertEqual(response.json["chunks"], 1)

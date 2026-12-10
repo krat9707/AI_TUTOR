@@ -353,5 +353,6 @@
   const SESSION_PDF_URL  = {{ pdf_url | tojson }};
   const SESSION_RAW_TEXT = {{ (session.raw_text or '') | tojson }};
 </script>
+  <script src="{{ url_for('static', filename='js/ingestion_status.js') }}"></script>
 </body>
 </html>

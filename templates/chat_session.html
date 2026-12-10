@@ -89,5 +89,6 @@
   const SESSION_ID    = "{{ session.sid }}";
   const SESSION_TOPIC = {{ session.topic | tojson }};
 </script>
+  <script src="{{ url_for('static', filename='js/ingestion_status.js') }}"></script>
 </body>
 </html>

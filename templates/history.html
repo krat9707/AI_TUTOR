@@ -185,7 +185,7 @@
             {% elif ctype == 'audio' %}Audio
             {% else %}Topic{% endif %}
           </span>
-          <span class="s-date">{{ s.created_at.strftime('%b %d, %Y') }}</span>
+          <span class="s-date">{{ s.created_at.strftime('%b %d, %Y') if s.created_at else 'Unknown date' }}</span>
           <div class="s-arrow">
             <i data-lucide="arrow-right" width="11" height="11"></i>
           </div>

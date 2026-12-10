@@ -132,8 +132,7 @@ async function handleFile(file) {
   if (!sd.ok) { toast('Failed.'); hideProg(); return; }
   prog('Uploading…', 48);
   const fd = new FormData(); fd.append('file', file);
-  const ud = await axiomFetch(`/api/session/${sd.sid}/upload_doc`, { method: 'POST', body: fd })
-    .then(r => r.json()).catch(() => null);
+  const ud = await axiomSubmitDocument(sd.sid, fd, status => prog(status === 'queued' ? 'Waiting for worker…' : 'Processing document…', 70)).catch(() => null);
   if (!ud?.ok) { toast(ud?.error || 'Upload failed.'); hideProg(); return; }
   prog(`Processed · ${ud.chunks} chunks`, 100);
   setTimeout(() => { hideProg(); location.href = `/session/${sd.sid}`; }, 500);
@@ -206,8 +205,8 @@ async function doPaste() {
   prog('Processing…', 60);
   const fd = new FormData();
   fd.append('file', new File([text], title + '.txt', { type: 'text/plain' }));
-  const ud = await axiomFetch(`/api/session/${sd.sid}/upload_doc`, { method: 'POST', body: fd }).then(r => r.json());
-  if (!ud.ok) { toast('Failed.'); hideProg(); return; }
+  const ud = await axiomSubmitDocument(sd.sid, fd, status => prog(status === 'queued' ? 'Waiting for worker…' : 'Processing text…', 70)).catch(() => null);
+  if (!ud?.ok) { toast(ud?.error || 'Processing failed.'); hideProg(); return; }
   prog('Done!', 100);
   setTimeout(() => { hideProg(); location.href = `/session/${sd.sid}`; }, 500);
 }

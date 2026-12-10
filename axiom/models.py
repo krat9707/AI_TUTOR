@@ -1,14 +1,14 @@
-"""SQLite models and the additive migration used when opening an existing database."""
+"""Framework-independent ORM models for existing Axiom data."""
 
 import uuid
 from datetime import UTC, datetime
 
-from flask_sqlalchemy import SQLAlchemy
-from sqlalchemy import inspect, text
+from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy.orm import relationship
 
 from .ai.providers import DEFAULT_MODEL_ID
 
-db = SQLAlchemy()
+from .database import Base
 
 
 def utc_now():
@@ -16,94 +16,87 @@ def utc_now():
     return datetime.now(UTC).replace(tzinfo=None)
 
 
-class User(db.Model):
-    id          = db.Column(db.Integer, primary_key=True)
-    uid         = db.Column(db.String(36), unique=True, default=lambda: str(uuid.uuid4()))
-    username    = db.Column(db.String(80),  unique=True, nullable=False)
-    email       = db.Column(db.String(120), unique=True, nullable=False)
-    password    = db.Column(db.String(256), nullable=False)
-    google_id   = db.Column(db.String(100), unique=True, nullable=True)
-    full_name   = db.Column(db.String(120), default="")
-    avatar_seed = db.Column(db.String(40),  default="")
-    avatar_url  = db.Column(db.String(200), default="")  # relative path e.g. avatars/uid.jpg
-    pref_model_id = db.Column(db.String(40), default=DEFAULT_MODEL_ID)
-    supadata_key = db.Column(db.String(200), default="")
-    created_at  = db.Column(db.DateTime,    default=utc_now)
-    sessions    = db.relationship("StudySession", backref="user", lazy=True,
+class User(Base):
+    __tablename__ = "user"
+    id          = Column(Integer, primary_key=True)
+    uid         = Column(String(36), unique=True, default=lambda: str(uuid.uuid4()))
+    username    = Column(String(80),  unique=True, nullable=False)
+    email       = Column(String(120), unique=True, nullable=False)
+    password    = Column(String(256), nullable=False)
+    google_id   = Column(String(100), unique=True, nullable=True)
+    full_name   = Column(String(120), default="")
+    avatar_seed = Column(String(40),  default="")
+    avatar_url  = Column(String(200), default="")  # relative path e.g. avatars/uid.jpg
+    pref_model_id = Column(String(40), default=DEFAULT_MODEL_ID)
+    supadata_key = Column(String(200), default="")
+    created_at  = Column(DateTime,    default=utc_now)
+    sessions    = relationship("StudySession", backref="user", lazy=True,
                                   cascade="all, delete-orphan")
 
 
-class StudySession(db.Model):
-    id            = db.Column(db.Integer, primary_key=True)
-    sid           = db.Column(db.String(36), unique=True, default=lambda: str(uuid.uuid4()))
-    user_id       = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
-    topic         = db.Column(db.String(200), default="")
-    category      = db.Column(db.String(80),  default="")
-    knowledge_lvl = db.Column(db.String(80),  default="")
-    learning_goal = db.Column(db.Text,        default="")
-    time_avail    = db.Column(db.String(120), default="")
-    style         = db.Column(db.String(80),  default="")
-    provider      = db.Column(db.String(40),  default="groq")
-    model         = db.Column(db.String(80),  default="")
-    analysis      = db.Column(db.Text,        default="")
-    roadmap       = db.Column(db.Text,        default="")
-    resources     = db.Column(db.Text,        default="")
-    summary       = db.Column(db.Text,        default="")   # auto-generated summary
-    notes         = db.Column(db.Text,        default="")   # AI study notes
-    youtube_url   = db.Column(db.String(500), default="")   # YouTube link if any
-    youtube_id      = db.Column(db.String(20),  default="")   # extracted video ID
-    transcript_json  = db.Column(db.Text,        default="")   # raw timestamped chunks JSON
-    chapters_json    = db.Column(db.Text,        default="")   # YouTube chapters JSON
-    video_title      = db.Column(db.String(300), default="")   # real video title from YT
-    pdf_filename  = db.Column(db.String(300), default="")   # stored PDF filename
-    raw_text      = db.Column(db.Text,        default="")   # pasted text content
-    content_type  = db.Column(db.String(40),  default="topic")  # topic, chat, pdf, text, audio, youtube
-    embed_key         = db.Column(db.String(64),  default="")   # sha256 of source bytes (stable cache key)
-    annotations_json  = db.Column(db.Text, default="[]")  # PDF highlight annotations JSON
-    key_concepts_json = db.Column(db.Text, default="")   # AI-extracted key concepts JSON
-    created_at    = db.Column(db.DateTime,    default=utc_now)
-    interactions  = db.relationship("Interaction", backref="study_session", lazy=True,
+class StudySession(Base):
+    __tablename__ = "study_session"
+    id            = Column(Integer, primary_key=True)
+    sid           = Column(String(36), unique=True, default=lambda: str(uuid.uuid4()))
+    user_id       = Column(Integer, ForeignKey("user.id"), nullable=False)
+    topic         = Column(String(200), default="")
+    category      = Column(String(80),  default="")
+    knowledge_lvl = Column(String(80),  default="")
+    learning_goal = Column(Text,        default="")
+    time_avail    = Column(String(120), default="")
+    style         = Column(String(80),  default="")
+    provider      = Column(String(40),  default="groq")
+    model         = Column(String(80),  default="")
+    analysis      = Column(Text,        default="")
+    roadmap       = Column(Text,        default="")
+    resources     = Column(Text,        default="")
+    summary       = Column(Text,        default="")   # auto-generated summary
+    notes         = Column(Text,        default="")   # AI study notes
+    youtube_url   = Column(String(500), default="")   # YouTube link if any
+    youtube_id      = Column(String(20),  default="")   # extracted video ID
+    transcript_json  = Column(Text,        default="")   # raw timestamped chunks JSON
+    chapters_json    = Column(Text,        default="")   # YouTube chapters JSON
+    video_title      = Column(String(300), default="")   # real video title from YT
+    pdf_filename  = Column(String(300), default="")   # stored PDF filename
+    raw_text      = Column(Text,        default="")   # pasted text content
+    content_type  = Column(String(40),  default="topic")  # topic, chat, pdf, text, audio, youtube
+    embed_key         = Column(String(64),  default="")   # sha256 of source bytes (stable cache key)
+    annotations_json  = Column(Text, default="[]")  # PDF highlight annotations JSON
+    key_concepts_json = Column(Text, default="")   # AI-extracted key concepts JSON
+    source_generation = Column(Integer, nullable=False, default=0)
+    figures_filename = Column(String(300), nullable=True)
+    created_at    = Column(DateTime,    default=utc_now)
+    interactions  = relationship("Interaction", backref="study_session", lazy=True,
                                     cascade="all, delete-orphan")
 
 
-class Interaction(db.Model):
-    id          = db.Column(db.Integer, primary_key=True)
-    session_id  = db.Column(db.Integer, db.ForeignKey("study_session.id"), nullable=False)
-    kind        = db.Column(db.String(40), default="chat")
-    question    = db.Column(db.Text,  default="")
-    answer      = db.Column(db.Text,  default="")
-    thread_id   = db.Column(db.String(36), default="")
-    thread_name = db.Column(db.String(200), default="New Chat")
-    created_at  = db.Column(db.DateTime, default=utc_now)
+class Interaction(Base):
+    __tablename__ = "interaction"
+    id          = Column(Integer, primary_key=True)
+    session_id  = Column(Integer, ForeignKey("study_session.id"), nullable=False)
+    kind        = Column(String(40), default="chat")
+    question    = Column(Text,  default="")
+    answer      = Column(Text,  default="")
+    thread_id   = Column(String(80), default="")
+    thread_name = Column(String(200), default="New Chat")
+    created_at  = Column(DateTime, default=utc_now)
 
 
-def migrate_schema():
-    """Add any new model columns that are missing from the existing SQLite DB."""
-    db.create_all()
-    inspector = inspect(db.engine)
-    models = [User, StudySession, Interaction]
-    with db.engine.connect() as conn:
-        for model in models:
-            tname = model.__tablename__
-            try:
-                existing = {c["name"] for c in inspector.get_columns(tname)}
-            except Exception:
-                continue
-            for col in model.__table__.columns:
-                if col.name in existing:
-                    continue
-                ctype = col.type.compile(dialect=db.engine.dialect)
-                default_sql = ""
-                if col.default is not None and col.default.is_scalar:
-                    val = col.default.arg
-                    if isinstance(val, str):
-                        default_sql = f" DEFAULT '{val.replace(chr(39), chr(39)*2)}'"
-                    elif isinstance(val, (int, float)):
-                        default_sql = f" DEFAULT {val}"
-                sql = f'ALTER TABLE "{tname}" ADD COLUMN "{col.name}" {ctype}{default_sql}'
-                try:
-                    conn.execute(text(sql))
-                    conn.commit()
-                    print(f"[migrate] + {tname}.{col.name}")
-                except Exception as ex:
-                    print(f"[migrate] skip {tname}.{col.name}: {ex}")
+class IngestionJob(Base):
+    """A durable, leased document-ingestion task. No user credentials in payloads."""
+    __tablename__ = "ingestion_job"
+    id = Column(String(36), primary_key=True)
+    session_id = Column(Integer, ForeignKey("study_session.id", ondelete="CASCADE"), nullable=False)
+    generation = Column(Integer, nullable=False)
+    status = Column(String(20), nullable=False, default="queued")
+    input_name = Column(String(200), nullable=False)
+    input_digest = Column(String(64), nullable=False)
+    input_size = Column(Integer, nullable=False)
+    attempts = Column(Integer, nullable=False, default=0)
+    available_at = Column(DateTime, nullable=False, default=utc_now)
+    lease_token = Column(String(36), nullable=True)
+    lease_until = Column(DateTime, nullable=True)
+    result_json = Column(Text, nullable=True)
+    error_code = Column(String(40), nullable=True)
+    created_at = Column(DateTime, nullable=False, default=utc_now)
+    updated_at = Column(DateTime, nullable=False, default=utc_now)

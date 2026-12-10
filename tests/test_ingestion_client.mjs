@@ -1,0 +1,52 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import test from 'node:test';
+import vm from 'node:vm';
+
+const script = readFileSync(new URL('../static/js/api.js', import.meta.url), 'utf8');
+
+function client(responses) {
+  const calls = [];
+  const context = vm.createContext({
+    window: {location: {origin: 'https://axiom.example.test'}},
+    document: {querySelector: () => ({content: 'fixture-csrf'})},
+    URL, Headers, Date,
+    setTimeout: callback => callback(),
+    fetch: async (url, options) => {
+      calls.push({url: String(url), options});
+      if (!responses.length) throw new Error('Unexpected fetch');
+      const [status, payload] = responses.shift();
+      return {status, ok: status >= 200 && status < 300, json: async () => payload};
+    },
+  });
+  vm.runInContext(script, context);
+  return {context, calls};
+}
+
+test('submit uses CSRF and async preference, then reads durable job result', async () => {
+  const {context, calls} = client([[202, {job_id: 'job-fixture'}], [200, {status: 'queued'}], [200, {status: 'running'}], [200, {status: 'succeeded', result: {ok: true, chunks: 3}}]]);
+  const statuses = [];
+  const result = await context.axiomSubmitDocument('sid-fixture', {}, status => statuses.push(status));
+  assert.equal(result.chunks, 3);
+  assert.deepEqual(statuses, ['queued', 'running', 'succeeded']);
+  assert.equal(calls[0].options.method, 'POST');
+  assert.equal(calls[0].options.headers.get('Prefer'), 'respond-async');
+  assert.equal(calls[0].options.headers.get('X-CSRF-Token'), 'fixture-csrf');
+  assert.equal(calls[1].options.method, 'GET');
+  assert.equal(calls[1].options.headers.get('X-CSRF-Token'), null);
+  assert.match(calls[1].url, /\/ingestion\/job-fixture$/);
+});
+
+test('failed job returns a failure instead of pretending the upload succeeded', async () => {
+  const {context, calls} = client([[202, {job_id: 'job-fixture'}], [200, {status: 'failed', error: 'Invalid document'}]]);
+  const result = await context.axiomSubmitDocument('sid-fixture', {});
+  assert.equal(result.ok, false);
+  assert.equal(result.error, 'Invalid document');
+  assert.equal(calls.length, 2);
+});
+
+test('cross-origin requests never send credentials or CSRF tokens', () => {
+  const {context, calls} = client([]);
+  assert.throws(() => context.axiomFetch('https://other.example.test/api', {method: 'POST'}), /same-origin/);
+  assert.equal(calls.length, 0);
+});

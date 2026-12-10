@@ -24,6 +24,7 @@ def invalidate_source_artifacts(study_session):
 
 def clear_source(study_session):
     study_session.pdf_filename = ""
+    study_session.figures_filename = ""
     study_session.raw_text = ""
     study_session.embed_key = ""
     study_session.youtube_url = ""

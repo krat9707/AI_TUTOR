@@ -9,7 +9,8 @@ from flask import jsonify, request
 from ..auth import login_required, owned_session
 from ..handlers import session_handler
 from ..markdown import render_session_markdown
-from ..models import Interaction, db
+from ..models import Interaction
+from ..web_db import db
 
 
 @login_required

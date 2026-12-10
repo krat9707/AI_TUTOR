@@ -2,9 +2,11 @@
 
 from functools import wraps
 
-from flask import jsonify, session
+from flask import abort, jsonify, session
 
-from .models import StudySession, User, db
+from .services.accounts import lookup_account
+from .services.sessions import get_owned
+from .web_db import db
 
 
 def login_required(f):
@@ -20,11 +22,14 @@ def current_user():
     uid = session.get("user_id")
     if uid is None:
         return None
-    user = db.session.get(User, uid) if type(uid) is int and uid > 0 else None
+    user = lookup_account(db.session, uid)
     if user is None:
         session.clear()
     return user
 
 
 def owned_session(sid):
-    return StudySession.query.filter_by(sid=sid, user_id=current_user().id).first_or_404()
+    user = current_user()
+    if user is None:
+        abort(401)
+    return get_owned(db.session, user.id, sid)

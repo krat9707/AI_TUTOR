@@ -1,0 +1,30 @@
+"""Run synthetic tests without real provider credentials or external connections."""
+import os
+import socket
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+for name in (
+    "SECRET_KEY", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI",
+    "GROQ_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN",
+    "VOYAGE_API_KEY", "PADDLEOCR_ACCESS_TOKEN", "LLAMA_CLOUD_API_KEY", "SUPADATA_KEYS", "DATABASE_URL",
+    "AXIOM_UPLOAD_DIR", "AXIOM_TRUSTED_HOSTS",
+):
+    os.environ[name] = ""
+os.environ["AXIOM_ENV"] = "development"
+os.environ.update(DB_POOL_SIZE="5", DB_MAX_OVERFLOW="2", DB_POOL_TIMEOUT="15")
+
+
+def deny_network(*args, **kwargs):
+    raise AssertionError("Network connections disabled for synthetic tests")
+
+
+socket.socket.connect = deny_network
+socket.socket.connect_ex = deny_network
+socket.create_connection = deny_network
+result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.discover(str(ROOT / "tests")))
+raise SystemExit(not result.wasSuccessful())

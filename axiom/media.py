@@ -8,7 +8,6 @@ from pathlib import Path
 
 import httpx
 import requests
-from flask import current_app
 
 from .ai import cloudflare
 
@@ -32,7 +31,7 @@ def read_pdf_text(path):
     return "\n\n".join(pages)
 
 
-def save_ocr_figures(sid: str, pages: list) -> int:
+def save_ocr_figures(sid: str, pages: list, upload_dir: str) -> int:
     """
     Extract base64 images from OCR pages and save as
     uploads/{sid}_figures.json  →  [{page, id, b64, mime}]
@@ -63,7 +62,7 @@ def save_ocr_figures(sid: str, pages: list) -> int:
                 "width":       img.get("width"),
                 "height":      img.get("height"),
             })
-    path = Path(current_app.config["UPLOAD_FOLDER"]) / f"{sid}_figures.json"
+    path = Path(upload_dir) / f"{sid}_figures.json"
     if figures:
         with path.open("w", encoding="utf-8") as _f:
             json.dump(figures, _f)
