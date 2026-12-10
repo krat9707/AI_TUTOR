@@ -304,17 +304,22 @@ function renderAnnotations(){
   if(n===0){empty.style.display='flex';list.innerHTML='';return;}
   empty.style.display='none';
   list.innerHTML=`<span class="ann-count-lbl">${n} annotation${n===1?'':'s'}</span>`+
-    annotations.map(a=>`
-      <div class="ann-card" data-color="${a.color}" onclick="scrollToMark(${a.id})" title="Jump to highlight" style="cursor:pointer">
+    annotations.map((a,i)=>`
+      <div class="ann-card" data-color="${axiomEscape(a.color)}" data-ann-index="${i}" title="Jump to highlight" style="cursor:pointer">
         <div class="ann-text">${esc(a.text)}</div>
         <div class="ann-footer">
-          <span class="ann-color-badge">${a.color}</span>
-          <button class="ann-del" onmousedown="event.preventDefault()" onclick="event.stopPropagation();removeAnnotation(${a.id})" title="Remove highlight">
+          <span class="ann-color-badge">${axiomEscape(a.color)}</span>
+          <button class="ann-del" onmousedown="event.preventDefault()"  title="Remove highlight">
             <i data-lucide="trash-2"></i>
           </button>
         </div>
       </div>
     `).join('');
+  list.querySelectorAll('[data-ann-index]').forEach((card, i) => {
+    const id = annotations[i].id;
+    card.addEventListener('click', () => scrollToMark(id));
+    card.querySelector('.ann-del').addEventListener('click', event => { event.stopPropagation(); removeAnnotation(id); });
+  });
 }
 
 // ── SELECTION TOOLBAR ─────────────────────────────────────────────────────
@@ -358,7 +363,7 @@ async function selExplain(){
   out.textContent='Explaining…';
   overlay.style.transform='translateY(0)';
   try{
-    const res=await fetch(`/api/session/${SESSION_ID}/text_explain`,{
+    const res=await axiomFetch(`/api/session/${SESSION_ID}/text_explain`,{
       method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({text})
     });
@@ -410,7 +415,7 @@ async function genSummary(){
   const btn=document.getElementById('summary-gen-btn');
   btn.classList.add('loading');btn.disabled=true;
   try{
-    const res=await fetch(`/api/session/${SESSION_ID}/summarize`,{method:'POST'});
+    const res=await axiomFetch(`/api/session/${SESSION_ID}/summarize`,{method:'POST'});
     const data=await res.json();
     const text=data.summary||data.result||data.error||'No summary.';
     summaryDone=true;
@@ -428,7 +433,7 @@ async function genQuiz(){
   btn.classList.add('loading');btn.disabled=true;
   quizData=[];document.getElementById('quiz-output').innerHTML='';
   try{
-    const res=await fetch(`/api/session/${SESSION_ID}/quiz`,{
+    const res=await axiomFetch(`/api/session/${SESSION_ID}/quiz`,{
       method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({difficulty:quizDiff,num_questions:quizNq})
     });
@@ -496,15 +501,16 @@ function updateNotesPreview(){
   if(!ta||!preview)return;
   const text=ta.value||'';
   try{
-    preview.innerHTML=text.trim()?marked.parse(text,{breaks:true,gfm:true}):'';
+    preview.innerHTML=text.trim()?axiomMarkdown(text,{breaks:true,gfm:true}):'';
   }catch(e){preview.textContent=text;}
 }
 
 async function saveNotes(){
   const text=document.getElementById('notes-ta')?.value||'';
   try{
-    const action = isAudioReader ? 'save_notes' : 'notes';
-    await fetch(`/api/session/${SESSION_ID}/${action}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({notes:text})});
+    const action = 'save_notes';
+    const response = await axiomFetch(`/api/session/${SESSION_ID}/${action}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({notes:text})});
+    if (!response.ok || !(await response.json()).ok) throw new Error('Save failed');
     toast('Notes saved');
   }catch(e){toast('Save failed');}
 }
@@ -515,16 +521,17 @@ async function genChapters(){
   const btn=document.getElementById('chapters-gen-btn');
   btn.classList.add('loading');btn.disabled=true;
   try{
-    const res=await fetch(`/api/session/${SESSION_ID}/text_chapters`,{method:'POST'});
+    const res=await axiomFetch(`/api/session/${SESSION_ID}/text_chapters`,{method:'POST'});
     const data=await res.json();
     if(data.ok&&data.chapters?.length){
       chaptersDone=true;btn.style.display='none';
       document.getElementById('chapters-output').innerHTML=data.chapters.map((c,i)=>`
-        <div class="chapter-card" onclick="scrollToSnippet(${JSON.stringify(c.start_snippet||'')})">
+        <div class="chapter-card" data-chapter-index="${i}">
           <div class="chapter-num">Chapter ${i+1}</div>
           <div class="chapter-title">${esc(c.title)}</div>
           <div class="chapter-summary">${esc(c.summary)}</div>
         </div>`).join('');
+      document.querySelectorAll("[data-chapter-index]").forEach((card, i) => card.addEventListener("click", () => scrollToSnippet(String(data.chapters[i].start_snippet || ""))));
     }else toast(data.error||'Could not generate chapters.');
   }catch(e){toast('Network error');}
   btn.classList.remove('loading');btn.disabled=false;
@@ -565,7 +572,7 @@ async function startExam(){
   const btn=document.getElementById('exam-start-btn');
   btn.textContent='Generating…';btn.disabled=true;
   try{
-    const res=await fetch(`/api/session/${SESSION_ID}/exam`,{
+    const res=await axiomFetch(`/api/session/${SESSION_ID}/exam`,{
       method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({num_questions:nq,difficulty:diff,time_limit:tlim})
     });
@@ -660,7 +667,7 @@ function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').repl
 function fmt(text){
   if(!text) return '';
   try {
-    return marked.parse(text, { breaks: true, gfm: true });
+    return axiomMarkdown(text, { breaks: true, gfm: true });
   } catch(e) {
     return '<p>' + esc(text) + '</p>';
   }

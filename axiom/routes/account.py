@@ -1,5 +1,8 @@
 """Sign-in, profile and provider preferences."""
 
+import base64
+import hashlib
+import hmac
 import os
 import secrets
 import uuid
@@ -11,12 +14,11 @@ from werkzeug.utils import secure_filename
 
 from ..ai.providers import available_models, get_doc_models, get_model
 from ..auth import current_user, login_required
-from ..handlers import discard_handler
 from ..models import Interaction, StudySession, User, db
 
 
 def get_google_redirect_uri() -> str:
-    redirect_uri = os.getenv("GOOGLE_REDIRECT_URI", "").strip()
+    redirect_uri = current_app.config.get("GOOGLE_REDIRECT_URI", "").strip()
     if redirect_uri:
         return redirect_uri
     if request.host_url:
@@ -46,6 +48,8 @@ def api_register():
              avatar_seed=str(uuid.uuid4()))
     db.session.add(u)
     db.session.commit()
+    session.clear()
+    session.permanent = True
     session["user_id"] = u.id
     return jsonify({"ok": True, "redirect": "/dashboard"})
 
@@ -62,6 +66,8 @@ def api_login():
         return jsonify({"error": "This account uses Google sign-in. Please click 'Continue with Google'."}), 401
     if not check_password_hash(u.password, password):
         return jsonify({"error": "Invalid credentials"}), 401
+    session.clear()
+    session.permanent = True
     session["user_id"] = u.id
     return jsonify({"ok": True, "redirect": "/dashboard"})
 
@@ -76,6 +82,9 @@ def google_login():
         return "Google OAuth is not configured.", 500
     state = secrets.token_urlsafe(32)
     session["oauth_state"] = state
+    verifier = secrets.token_urlsafe(64)
+    session["oauth_verifier"] = verifier
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     redirect_uri = get_google_redirect_uri()
     params = {
         "client_id":     current_app.config["GOOGLE_CLIENT_ID"],
@@ -83,6 +92,8 @@ def google_login():
         "response_type": "code",
         "scope":         "openid email profile",
         "state":         state,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
         "access_type":   "online",
     }
     return redirect("https://accounts.google.com/o/oauth2/v2/auth?" + urlencode(params))
@@ -93,7 +104,10 @@ def google_callback():
     redirect_uri = get_google_redirect_uri()
 
     # ── CSRF guard ─────────────────────────────────────────────────────────────
-    if request.args.get("state") != session.pop("oauth_state", None):
+    received = request.args.get("state", "")
+    expected = session.pop("oauth_state", "")
+    verifier = session.pop("oauth_verifier", "")
+    if not received or not expected or not verifier or not hmac.compare_digest(received.encode(), expected.encode()):
         return redirect(url_for("login_page"))
 
     error = request.args.get("error")
@@ -111,10 +125,13 @@ def google_callback():
         "client_secret": current_app.config["GOOGLE_CLIENT_SECRET"],
         "redirect_uri":  redirect_uri,
         "grant_type":    "authorization_code",
+        "code_verifier": verifier,
     }, timeout=10)
     if not token_resp.ok:
         return redirect(url_for("login_page"))
     access_token = token_resp.json().get("access_token")
+    if not access_token:
+        return redirect(url_for("login_page"))
 
     # ── Fetch Google user info ─────────────────────────────────────────────────
     info_resp = req.get("https://www.googleapis.com/oauth2/v3/userinfo",
@@ -126,16 +143,15 @@ def google_callback():
     email     = (ginfo.get("email") or "").lower()
     full_name = ginfo.get("name", "")
 
-    if not google_id or not email:
+    if not google_id or not email or ginfo.get("email_verified") is not True:
         return redirect(url_for("login_page"))
 
     # ── Find or create user ────────────────────────────────────────────────────
     u = User.query.filter_by(google_id=google_id).first()
     if not u:
-        # Link to existing account with the same email
-        u = User.query.filter_by(email=email).first()
-        if u:
-            u.google_id = google_id
+        # Email equality is not proof of control of an existing Axiom account.
+        if User.query.filter_by(email=email).first():
+            return redirect(url_for("login_page"))
         else:
             # Create a new account
             base = email.split("@")[0]
@@ -155,6 +171,8 @@ def google_callback():
             db.session.add(u)
         db.session.commit()
 
+    session.clear()
+    session.permanent = True
     session["user_id"] = u.id
     return redirect(url_for("dashboard"))
 
@@ -252,14 +270,10 @@ def api_set_model():
     if not m:
         return jsonify({"ok": False, "error": "Unknown model"}), 400
     u.pref_model_id = m["id"]
+    # Persist the global model change for existing sessions so that every
+    # replica observes it. Creation-time overrides remain until the next switch.
+    StudySession.query.filter_by(user_id=u.id).update({"provider": m["provider"], "model": m["model"]})
     db.session.commit()
-
-    # Evict cached handlers for ALL this user's sessions so next call rebuilds
-    # with the newly selected model instead of the stale in-memory one.
-    user_sessions = StudySession.query.filter_by(user_id=u.id).all()
-    for us in user_sessions:
-        discard_handler(us.sid)
-    print(f"[Model] Switched to {mid} — evicted {len(user_sessions)} cached handlers", flush=True)
 
     return jsonify({"ok": True, "model_id": m["id"], "label": m["label"]})
 

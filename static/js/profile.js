@@ -45,7 +45,7 @@ function onAvatarFilePick(input) {
 async function uploadAvatar(file) {
   const fd = new FormData();
   fd.append('avatar', file);
-  const r = await fetch('/api/auth/upload_avatar', { method: 'POST', body: fd });
+  const r = await axiomFetch('/api/auth/upload_avatar', { method: 'POST', body: fd });
   const d = await r.json();
   if (d.ok) {
     showToast('Photo updated ✓');
@@ -57,7 +57,7 @@ async function uploadAvatar(file) {
 /* ── Profile ── */
 async function saveProfile() {
   const name = document.getElementById('p-name').value.trim();
-  const r = await fetch('/api/auth/update_profile', {
+  const r = await axiomFetch('/api/auth/update_profile', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ full_name: name })
@@ -77,7 +77,7 @@ async function changePassword() {
   const conf = document.getElementById('pw-conf').value;
   if (!cur || !nw) { showMsg('pw-err', 'All fields are required.'); return; }
   if (nw !== conf) { showMsg('pw-err', 'New passwords do not match.'); return; }
-  const r = await fetch('/api/auth/update_profile', {
+  const r = await axiomFetch('/api/auth/update_profile', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ current_password: cur, new_password: nw })

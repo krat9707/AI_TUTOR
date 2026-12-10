@@ -1,24 +1,11 @@
 """Build the tutoring and retrieval state for a study session."""
 
-import json
-
 from flask import current_app
 
 from .ai.assistant import StudyAssistantHandler
-from .ai.providers import get_preferred_model
+from .ai.providers import accepts_model, get_api_key, get_preferred_model
 from .models import StudySession, User, db
-
-
-def get_handler(sid):
-    return current_app.extensions["study_handlers"].get(sid)
-
-
-def set_handler(sid, handler):
-    current_app.extensions["study_handlers"][sid] = handler
-
-
-def discard_handler(sid):
-    current_app.extensions["study_handlers"].pop(sid, None)
+from .source_state import source_text
 
 
 def create_handler(study_session, provider, model):
@@ -36,15 +23,7 @@ def new_index():
 
 
 def restore_content(handler, study_session):
-    text = study_session.raw_text
-    if not text and study_session.transcript_json:
-        try:
-            chunks = json.loads(study_session.transcript_json)
-            text = " ".join(
-                c.get("text", "") if isinstance(c, dict) else str(c) for c in chunks
-            )
-        except (ValueError, TypeError):
-            return
+    text = source_text(study_session)
     if text or study_session.embed_key:
         try:
             handler.rag_helper = new_index()
@@ -57,14 +36,14 @@ def restore_content(handler, study_session):
 
 
 def session_handler(study_session: StudySession) -> StudyAssistantHandler:
-    handler = get_handler(study_session.sid)
-    if handler:
-        return handler
-
+    # The database, not a process-local cache, is authoritative. Each request
+    # reconstructs a handler; durable retrieval indexes can still be reused.
     owner = db.session.get(User, study_session.user_id)
-    model = get_preferred_model(owner.pref_model_id if owner else None)
-    handler = create_handler(study_session, model["provider"], model["model"])
+    preferred = get_preferred_model(owner.pref_model_id if owner else None)
+    provider, model = study_session.provider, study_session.model
+    if not accepts_model(provider, model) or not get_api_key(provider):
+        provider, model = preferred["provider"], preferred["model"]
+    handler = create_handler(study_session, provider, model)
     if study_session.content_type in ("youtube", "pdf", "text", "audio") or study_session.transcript_json:
         restore_content(handler, study_session)
-    set_handler(study_session.sid, handler)
     return handler

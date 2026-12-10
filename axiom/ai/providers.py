@@ -102,7 +102,7 @@ def get_preferred_model(model_id: str | None) -> dict:
 
 
 def accepts_model(provider: str, model: str) -> bool:
-    return provider in PROVIDERS and model not in _RETIRED_MODELS.get(provider, ())
+    return any(entry["provider"] == provider and entry["model"] == model for entry in PINNED)
 
 
 def get_api_key(provider: str) -> str:

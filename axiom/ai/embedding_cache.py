@@ -2,6 +2,8 @@
 
 import json
 import os
+import re
+import zipfile
 import threading
 import time
 from dataclasses import dataclass
@@ -22,6 +24,8 @@ class CachedIndex:
 
 def cache_path(cache_dir: str, text_hash: str) -> str:
     """Cache file named by content hash — same content hits always, any session."""
+    if not isinstance(text_hash, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", text_hash):
+        raise ValueError("Invalid embedding cache key")
     return os.path.join(cache_dir, f"embed_{text_hash}.npz")
 
 
@@ -49,11 +53,18 @@ def _read_index(cache_dir: str) -> dict:
 
 
 def _write_index(cache_dir: str, index: dict) -> None:
+    temporary = None
     try:
-        with open(_index_path(cache_dir), "w") as f:
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=cache_dir, delete=False) as f:
+            temporary = f.name
             json.dump(index, f)
-    except Exception as e:
-        print(f"[Cache] Index write failed: {e}", flush=True)
+        os.replace(temporary, _index_path(cache_dir))
+        temporary = None
+    except Exception:
+        print("[Cache] Index write failed", flush=True)
+    finally:
+        if temporary:
+            os.unlink(temporary)
 
 
 def _touch_index(cache_dir: str, text_hash: str, path: str, size: int) -> None:
@@ -78,10 +89,13 @@ def _remove_from_index(cache_dir: str, text_hash: str) -> None:
 def _cache_total_bytes(cache_dir: str, index: dict) -> int:
     """Sum of sizes of all tracked cache files that still exist on disk."""
     total = 0
-    for entry in index.values():
-        p = entry.get("path", "")
-        if os.path.exists(p):
-            total += entry.get("size", 0)
+    for key in index:
+        try:
+            p = cache_path(cache_dir, key)
+            if os.path.isfile(p) and not os.path.islink(p):
+                total += os.path.getsize(p)
+        except (ValueError, OSError):
+            continue
     return total
 
 
@@ -111,15 +125,15 @@ def _evict_lru(cache_dir: str, needed_bytes: int,
         for h, entry in lru_order:
             if total + needed_bytes - freed <= max_bytes:
                 break
-            p = entry.get("path", "")
-            sz = entry.get("size", 0)
             try:
-                if os.path.exists(p):
+                p = cache_path(cache_dir, h)
+                sz = os.path.getsize(p) if os.path.isfile(p) and not os.path.islink(p) else 0
+                if sz:
                     os.remove(p)
                     freed += sz
                     print(f"[Cache] Evicted {p} ({sz/1024/1024:.1f} MB)", flush=True)
             except Exception as e:
-                print(f"[Cache] Eviction error {p}: {e}", flush=True)
+                print("[Cache] Eviction error", flush=True)
             del index[h]
 
         # If still over limit (e.g. single incoming file > max), wipe all
@@ -127,9 +141,9 @@ def _evict_lru(cache_dir: str, needed_bytes: int,
             print("[Cache] Still over limit after LRU — wiping entire cache",
                   flush=True)
             for h, entry in list(index.items()):
-                p = entry.get("path", "")
                 try:
-                    if os.path.exists(p):
+                    p = cache_path(cache_dir, h)
+                    if os.path.isfile(p) and not os.path.islink(p):
                         os.remove(p)
                 except Exception:
                     pass
@@ -152,6 +166,8 @@ def save_cache(path: str, chunks: list[str], embeddings: np.ndarray,
         # Estimate size: float32 = 4 bytes
         estimated = embeddings.nbytes + sum(len(c.encode()) for c in chunks) + len(raw_text.encode()) + 4096
 
+        if estimated > _CACHE_MAX_BYTES:
+            return
         if cache_dir:
             _evict_lru(cache_dir, estimated, _CACHE_MAX_BYTES)
 
@@ -160,6 +176,8 @@ def save_cache(path: str, chunks: list[str], embeddings: np.ndarray,
             np.savez_compressed(temporary, embeddings=embeddings, chunks=np.asarray(chunks),
                                 text_hash=np.array([text_hash]), model=np.array([model]),
                                 raw_text=np.array([raw_text]))
+        if os.path.getsize(temporary_path) > _CACHE_MAX_BYTES:
+            return
         os.replace(temporary_path, path)
         temporary_path = None
         actual_size = os.path.getsize(path)
@@ -180,7 +198,12 @@ def load_cache(path: str, expected_hash: str, cache_dir: str, *,
                models: set[str], dimensions: int) -> CachedIndex | None:
     """Reuse source chunks from old caches and vectors from the current model."""
     try:
-        with np.load(path, allow_pickle=True) as data:
+        if os.path.islink(path) or os.path.getsize(path) > _CACHE_MAX_BYTES:
+            return None
+        with zipfile.ZipFile(path) as archive:
+            if sum(member.file_size for member in archive.infolist()) > _CACHE_MAX_BYTES:
+                return None
+        with np.load(path, allow_pickle=False) as data:
             if str(data["text_hash"][0]) != expected_hash:
                 return None
             chunks = data["chunks"].tolist()
@@ -205,7 +228,7 @@ def load_cache(path: str, expected_hash: str, cache_dir: str, *,
     except FileNotFoundError:
         return None
     except Exception as e:
-        print(f"[Cache] Load failed: {e} — re-embedding", flush=True)
+        print("[Cache] Incompatible or invalid cache — rebuild from source", flush=True)
         return None
 
 

@@ -48,3 +48,7 @@ Open Axiom in your browser and create an account to reach the dashboard. [Open t
 ```sh
 poetry run python -m unittest discover -s tests
 ```
+
+### HTTP security configuration
+
+Local development defaults to `AXIOM_ENV=development`. Production must explicitly set `AXIOM_ENV=production`, a strong stable `SECRET_KEY`, comma-separated exact `AXIOM_TRUSTED_HOSTS` and HTTPS ingress. If Google sign-in is enabled, specify the registered trusted HTTPS `GOOGLE_REDIRECT_URI`. State-changing browser API requests use `X-CSRF-Token` from the page's meta tag and the shared `axiomFetch` helper. Reload a page after authentication changes to obtain its new session token. These controls are preliminary; the deployment is not yet production-ready. See `docs/architecture/implementation-checkpoints.md` for verified changes and unresolved release gates.

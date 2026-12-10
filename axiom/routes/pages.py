@@ -1,6 +1,6 @@
 """Page rendering, session views and health checks."""
 
-from flask import current_app, jsonify, redirect, render_template, request, url_for
+from flask import current_app, jsonify, redirect, render_template, url_for
 
 from ..ai.providers import available_models
 from ..auth import current_user, owned_session
@@ -100,12 +100,6 @@ def ping():
     return "ok"
 
 
-def api_debug():
-    msg = request.json.get("msg", "")
-    print(f"\n[DEBUG] {msg}\n", flush=True)
-    return jsonify({"ok": True})
-
-
 def register_routes(app):
     app.add_url_rule("/", view_func=landing)
     app.add_url_rule("/about", view_func=about)
@@ -117,4 +111,3 @@ def register_routes(app):
     app.add_url_rule("/history", view_func=history)
     app.add_url_rule("/profile", view_func=profile)
     app.add_url_rule("/ping", view_func=ping)
-    app.add_url_rule("/api/debug", view_func=api_debug, methods=["POST"])

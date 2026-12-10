@@ -1,6 +1,8 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+  <meta name="csrf-token" content="{{ csrf_token() }}"/>
+  <script src="{{ url_for('static', filename='js/api.js') }}"></script>
   <meta charset="UTF-8"/>
   <meta name="viewport" content="width=device-width,initial-scale=1.0"/>
   <title>Profile — Axiom</title>
@@ -42,7 +44,7 @@
     <a href="/" class="sidebar-link">
       <i data-lucide="home" width="14" height="14"></i>Home
     </a>
-    <button class="sidebar-link" onclick="fetch('/api/auth/logout',{method:'POST'}).then(()=>location.href='/')">
+    <button class="sidebar-link" onclick="axiomFetch('/api/auth/logout',{method:'POST'}).then(()=>location.href='/')">
       <i data-lucide="log-out" width="14" height="14"></i>Sign out
     </button>
   </nav>

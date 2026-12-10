@@ -2,6 +2,7 @@ import io
 import json
 import os
 import sqlite3
+import secrets
 import unittest
 from contextlib import closing
 from datetime import date
@@ -13,6 +14,7 @@ from unittest.mock import patch
 import httpx
 import numpy as np
 import requests
+from flask.testing import FlaskClient
 
 from axiom import create_app
 from axiom.ai.agents import StudyAgents
@@ -25,6 +27,19 @@ from axiom.handlers import session_handler
 from axiom.media import transcribe_audio
 from axiom.models import StudySession, db
 from axiom.ocr import ocr_pdf
+
+
+class CSRFClient(FlaskClient):
+    """Simulate the browser's per-session CSRF header in workflow tests."""
+    def open(self, *args, **kwargs):
+        if kwargs.get("method", "GET").upper() not in {"GET", "HEAD", "OPTIONS"}:
+            headers = dict(kwargs.get("headers") or {})
+            if "X-CSRF-Token" not in headers:
+                with self.session_transaction() as session:
+                    token = session.setdefault("csrf_token", secrets.token_urlsafe(32))
+                headers["X-CSRF-Token"] = token
+            kwargs["headers"] = headers
+        return super().open(*args, **kwargs)
 
 
 class StudyWorkflowTests(unittest.TestCase):
@@ -46,6 +61,7 @@ class StudyWorkflowTests(unittest.TestCase):
 
     def new_app(self):
         app = create_app(self.config)
+        app.test_client_class = CSRFClient
         with app.app_context():
             self.addCleanup(db.engine.dispose)
         return app
@@ -88,7 +104,7 @@ class StudyWorkflowTests(unittest.TestCase):
         selection = client.post("/api/user/model", json={"model_id": "openrouter_qwen"}).json
         self.assertTrue(selection["ok"])
         self.assertEqual(selection["model_id"], "openrouter_free")
-        self.assertEqual(client.get(f"{url}/data").json["doc_count"], 0)
+        self.assertGreater(client.get(f"{url}/data").json["doc_count"], 0)
 
         restarted = self.new_app()
         with restarted.app_context():
@@ -97,6 +113,45 @@ class StudyWorkflowTests(unittest.TestCase):
             handler = session_handler(study)
             self.assertEqual(handler.provider, "openrouter")
             self.assertIn("Linear equations", handler.rag_helper.query("equations"))
+
+    def test_replica_reads_latest_source_and_model_and_clear_is_durable(self):
+        a, b = self.new_app(), self.new_app()
+        ca, cb = a.test_client(), b.test_client()
+        self.register_student(ca)
+        self.assertEqual(cb.post("/api/auth/login", json={"identifier": "student", "password": "test-password"}).status_code, 200)
+        sid = ca.post("/api/session/create", json={"topic": "Fixture"}).json["sid"]
+        url = f"/api/session/{sid}"
+        self.assertTrue(ca.post(f"{url}/upload_doc", data={"file": (io.BytesIO(b"Initial algebra"), "first.txt")}).json["ok"])
+        with b.app_context():
+            first = session_handler(StudySession.query.filter_by(sid=sid).one())
+            self.assertEqual(first.provider, "groq")
+            self.assertEqual(first.rag_helper.source_text, "Initial algebra")
+        self.assertTrue(ca.post("/api/user/model", json={"model_id": "openrouter_free"}).json["ok"])
+        self.assertTrue(ca.post(f"{url}/save_notes", json={"notes": "Keep my own notes"}).json["ok"])
+        self.assertTrue(ca.post(f"{url}/upload_doc", data={"file": (io.BytesIO(b"Replacement geometry"), "second.txt")}).json["ok"])
+        with b.app_context():
+            second = session_handler(StudySession.query.filter_by(sid=sid).one())
+            self.assertEqual(second.provider, "openrouter")
+            self.assertEqual(second.rag_helper.source_text, "Replacement geometry")
+        self.assertGreater(cb.get(f"{url}/data").json["doc_count"], 0)
+        self.assertTrue(ca.post(f"{url}/clear_docs").json["ok"])
+        with self.new_app().app_context():
+            study = StudySession.query.filter_by(sid=sid).one()
+            self.assertEqual(study.content_type, "topic")
+            self.assertFalse(study.raw_text or study.embed_key or study.transcript_json)
+            self.assertEqual(study.notes, "Keep my own notes")
+            self.assertIsNone(session_handler(study).rag_helper)
+        loaded = cb.get(f"{url}/data").json
+        self.assertEqual(loaded["doc_count"], 0)
+        self.assertEqual(loaded["notes"], "Keep my own notes")
+
+    def test_allowlisted_creation_override_survives_restart(self):
+        app = self.new_app()
+        client = app.test_client()
+        self.register_student(client)
+        sid = client.post("/api/session/create", json={"topic": "Fixture", "provider": "openrouter", "model": "openrouter/free"}).json["sid"]
+        with self.new_app().app_context():
+            self.assertEqual(session_handler(StudySession.query.filter_by(sid=sid).one()).provider, "openrouter")
 
     def test_study_prompts_inject_session_details_and_source_text(self):
         client = self.new_app().test_client()
@@ -194,7 +249,7 @@ class StudyWorkflowTests(unittest.TestCase):
         key = sha256(pdf_bytes).hexdigest()[:16]
         uploads = Path(self.config["UPLOAD_FOLDER"])
         cached = uploads / f"embed_{key}.npz"
-        np.savez_compressed(cached, chunks=np.array(["cached lesson"], dtype=object),
+        np.savez_compressed(cached, chunks=np.array(["cached lesson"]),
                             embeddings=np.ones((1, 4), dtype=np.float32), text_hash=np.array([key]))
         sid = client.post("/api/session/create", json={"topic": "Cached PDF"}).json["sid"]
         with patch("axiom.routes.documents.ocr_pdf") as ocr, \
@@ -209,13 +264,21 @@ class StudyWorkflowTests(unittest.TestCase):
         self.assertTrue(client.delete(f"/api/session/{sid}/delete").json["ok"])
         self.assertTrue(cached.is_file())
 
+    def test_unsafe_object_cache_is_rejected_without_deletion(self):
+        uploads = self.root / "uploads"
+        uploads.mkdir()
+        artifact = uploads / "embed_fixture.npz"
+        np.savez_compressed(artifact, chunks=np.array(["Legacy object array"], dtype=object), text_hash=np.array(["fixture"]))
+        self.assertFalse(RAGHelper(cache_dir=str(uploads)).restore_cache("fixture"))
+        self.assertTrue(artifact.is_file())
+
     def test_legacy_vectors_are_rebuilt_even_when_dimensions_match(self):
         uploads = self.root / "uploads"
         uploads.mkdir()
         cached = uploads / "embed_fixture.npz"
         old_vector = np.ones((1, DIMENSIONS), dtype=np.float32)
         new_vector = np.eye(1, DIMENSIONS, dtype=np.float32)
-        np.savez_compressed(cached, chunks=np.array(["Legible scanned text"], dtype=object),
+        np.savez_compressed(cached, chunks=np.array(["Legible scanned text"]),
                             embeddings=old_vector, text_hash=np.array(["fixture"]))
 
         index = RAGHelper(cache_dir=str(uploads))

@@ -60,7 +60,7 @@ if (loginForm) {
     if (!identifier || !password) { showErr('Please fill in all fields.'); return; }
     setLoading('loginBtn', true);
     try {
-      const res  = await fetch('/api/auth/login', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({identifier,password}) });
+      const res  = await axiomFetch('/api/auth/login', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({identifier,password}) });
       const data = await res.json();
       if (data.ok) { showOk('Logging you in…'); setTimeout(()=>window.location.href=data.redirect, 600); }
       else { showErr(data.error || 'Invalid credentials.'); setLoading('loginBtn', false); }
@@ -82,7 +82,7 @@ if (registerForm) {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { showErr('Please enter a valid email.'); return; }
     setLoading('registerBtn', true);
     try {
-      const res  = await fetch('/api/auth/register', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({full_name,username,email,password}) });
+      const res  = await axiomFetch('/api/auth/register', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({full_name,username,email,password}) });
       const data = await res.json();
       if (data.ok) { showOk('Account created! Redirecting…'); setTimeout(()=>window.location.href=data.redirect, 800); }
       else { showErr(data.error || 'Registration failed.'); setLoading('registerBtn', false); }

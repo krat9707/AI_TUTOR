@@ -10,7 +10,7 @@ from .models import StudySession, User, db
 def login_required(f):
     @wraps(f)
     def decorated(*args, **kwargs):
-        if "user_id" not in session:
+        if current_user() is None:
             return jsonify({"error": "Not authenticated"}), 401
         return f(*args, **kwargs)
     return decorated
@@ -18,7 +18,12 @@ def login_required(f):
 
 def current_user():
     uid = session.get("user_id")
-    return db.session.get(User, uid) if uid else None
+    if uid is None:
+        return None
+    user = db.session.get(User, uid) if type(uid) is int and uid > 0 else None
+    if user is None:
+        session.clear()
+    return user
 
 
 def owned_session(sid):

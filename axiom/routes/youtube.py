@@ -12,6 +12,7 @@ from flask import abort, jsonify, request
 from ..auth import current_user, login_required, owned_session
 from ..handlers import new_index, session_handler
 from ..models import db
+from ..source_state import invalidate_source_artifacts
 
 
 def _get_pool_keys():
@@ -67,7 +68,6 @@ def api_add_youtube(sid):
 
     u    = current_user()
     s    = owned_session(sid)
-    h    = session_handler(s)
     data = request.get_json() or {}
     url  = data.get("url", "").strip()
 
@@ -149,21 +149,26 @@ def api_add_youtube(sid):
         abort(500)
 
     # ── Persist transcript to DB NOW (before RAG) so restart always works ──
+    # Cache identity follows actual transcript content, not only video ID.
+    new_key = hashlib.sha256((video_id + "\0" + transcript_text).encode()).hexdigest()
+    if s.embed_key != new_key or s.content_type != "youtube":
+        invalidate_source_artifacts(s)
+        s.video_title = ""
+    s.pdf_filename = ""
     s.raw_text     = transcript_text
     s.youtube_url  = url
     s.youtube_id   = video_id
     s.content_type = "youtube"
-    # video_id is deterministic — same video always hits same cache entry
-    s.embed_key = hashlib.sha256(video_id.encode()).hexdigest()[:16]
+    s.embed_key = new_key
     db.session.commit()
 
     # ── Index into RAG ─────────────────────────────────────────────────────
     print("[YT] Indexing transcript into RAG...", flush=True)
     ok = False
     try:
-        h.rag_helper = new_index()
-        h.rag_helper.load_raw(transcript_text, source_key=s.embed_key)
-        ok = bool(h.rag_helper.count())
+        index = new_index()
+        index.load_raw(transcript_text, source_key=s.embed_key)
+        ok = bool(index.count())
     except Exception as e:
         print(f"[YT] RAG indexing failed (non-fatal): {e}", flush=True)
         ok = False
@@ -186,7 +191,7 @@ def api_add_youtube(sid):
         "video_id": video_id,
         "key_source": key_source,
         "transcript_length": len(transcript_text),
-        "chunks": h.get_document_count() if ok else 0,
+        "chunks": index.count() if ok else 0,
     })
 
 

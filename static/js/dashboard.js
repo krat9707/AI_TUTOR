@@ -10,7 +10,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
 async function initModelToggle() {
   try {
-    const data = await fetch('/api/user/models').then(r => r.json());
+    const data = await axiomFetch('/api/user/models').then(r => r.json());
     if (!data.ok) return;
     const activeId = window.AXIOM_PREF_MODEL || '';
     const active = data.models.find(m => m.id === activeId && m.available)
@@ -25,7 +25,7 @@ async function initModelToggle() {
 
 async function selectModel(id, label) {
   try {
-    const data = await fetch('/api/user/model', {
+    const data = await axiomFetch('/api/user/model', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ model_id: id })
@@ -132,7 +132,7 @@ async function handleFile(file) {
   if (!sd.ok) { toast('Failed.'); hideProg(); return; }
   prog('Uploading…', 48);
   const fd = new FormData(); fd.append('file', file);
-  const ud = await fetch(`/api/session/${sd.sid}/upload_doc`, { method: 'POST', body: fd })
+  const ud = await axiomFetch(`/api/session/${sd.sid}/upload_doc`, { method: 'POST', body: fd })
     .then(r => r.json()).catch(() => null);
   if (!ud?.ok) { toast(ud?.error || 'Upload failed.'); hideProg(); return; }
   prog(`Processed · ${ud.chunks} chunks`, 100);
@@ -157,7 +157,7 @@ async function doLink() {
     const t = setTimeout(() => ctrl.abort(), 120000);
     let yd;
     try {
-      const res = await fetch(`/api/session/${sd.sid}/add_youtube`, {
+      const res = await axiomFetch(`/api/session/${sd.sid}/add_youtube`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url }), signal: ctrl.signal
       });
@@ -206,7 +206,7 @@ async function doPaste() {
   prog('Processing…', 60);
   const fd = new FormData();
   fd.append('file', new File([text], title + '.txt', { type: 'text/plain' }));
-  const ud = await fetch(`/api/session/${sd.sid}/upload_doc`, { method: 'POST', body: fd }).then(r => r.json());
+  const ud = await axiomFetch(`/api/session/${sd.sid}/upload_doc`, { method: 'POST', body: fd }).then(r => r.json());
   if (!ud.ok) { toast('Failed.'); hideProg(); return; }
   prog('Done!', 100);
   setTimeout(() => { hideProg(); location.href = `/session/${sd.sid}`; }, 500);
@@ -235,7 +235,7 @@ async function doCreate() {
 async function deleteCard(e, sid) {
   e.preventDefault(); e.stopPropagation();
   const card = document.querySelector(`[data-sid="${sid}"]`);
-  const r = await fetch(`/api/session/${sid}/delete`, { method: 'DELETE' }).then(r => r.json());
+  const r = await axiomFetch(`/api/session/${sid}/delete`, { method: 'DELETE' }).then(r => r.json());
   if (r.ok) {
     if (card) {
       if (typeof gsap !== 'undefined') {
@@ -308,7 +308,7 @@ function ctxGo() { if (_ctxSid) location.href = `/session/${_ctxSid}`; closeCtx(
 async function ctxDelete() {
   if (!_ctxSid) return;
   const sid = _ctxSid; closeCtx();
-  const r = await fetch(`/api/session/${sid}/delete`, { method: 'DELETE' }).then(r => r.json());
+  const r = await axiomFetch(`/api/session/${sid}/delete`, { method: 'DELETE' }).then(r => r.json());
   if (r.ok) {
     const el = document.querySelector(`[data-sid="${sid}"]`);
     if (el) {
@@ -395,7 +395,7 @@ function toast(msg, dur = 3000) {
    API HELPER
 ───────────────────────────────────────────── */
 async function api(url, body) {
-  const r = await fetch(url, {
+  const r = await axiomFetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body)
@@ -423,7 +423,7 @@ function createStudySession(topic, contentType, {
    LOGOUT
 ───────────────────────────────────────────── */
 async function logout() {
-  await fetch('/api/auth/logout', { method: 'POST' });
+  await axiomFetch('/api/auth/logout', { method: 'POST' });
   location.href = '/';
 }
 
@@ -574,12 +574,12 @@ async function doAudio() {
     const fd = new FormData();
     fd.append('audio', audioFile);
     fd.append('title', title);
-    const res = await fetch(`/api/session/${sd.sid}/upload_audio`, { method: 'POST', body: fd });
+    const res = await axiomFetch(`/api/session/${sd.sid}/upload_audio`, { method: 'POST', body: fd });
     const ud  = await res.json();
     if (!ud.ok) {
       toast(ud.error || 'Audio transcription failed.');
       hideProg(); btn.textContent = 'Transcribe & Study →'; btn.disabled = false;
-      fetch(`/api/session/${sd.sid}/delete`, { method: 'DELETE' }).catch(() => {});
+      axiomFetch(`/api/session/${sd.sid}/delete`, { method: 'DELETE' }).catch(() => {});
       return;
     }
     hideProg();

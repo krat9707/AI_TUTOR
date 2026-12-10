@@ -55,7 +55,7 @@ window.addEventListener('DOMContentLoaded', async ()=>{
 // ── THREADS / TABS ────────────────────────────────────────────────────────
 async function loadThreads(){
   try{
-    const data=await fetch(`/api/session/${SESSION_ID}/threads`).then(r=>r.json());
+    const data=await axiomFetch(`/api/session/${SESSION_ID}/threads`).then(r=>r.json());
     threads=data.threads||[];
     renderTabs();
     if(threads.length>0) await switchThread(threads[threads.length-1]);
@@ -66,14 +66,19 @@ async function loadThreads(){
 function renderTabs(){
   const bar=document.getElementById('thread-tabs');
   // NOTE: cannot nest <button> inside <button> — use <div> for tab, <button> only for close
-  bar.innerHTML=threads.map(t=>{
+  bar.innerHTML=threads.map((t,i)=>{
     const active=currentThread?.id===t.id;
-    return `<div class="thread-tab${active?' active':''}" data-tid="${t.id}" onclick="tabClick('${t.id}')">
+    return `<div class="thread-tab${active?' active':''}" data-thread-index="${i}">
       ${active?'<span class="tab-dot"></span>':''}
       <span class="tab-name" title="${esc(t.name)}">${esc(t.name)}</span>
-      <button class="tab-close" onclick="event.stopPropagation();deleteThread('${t.id}')" title="Close">&#x2715;</button>
+      <button class="tab-close"  title="Close">&#x2715;</button>
     </div>`;
   }).join('');
+  bar.querySelectorAll('[data-thread-index]').forEach((tab, i) => {
+    const id = threads[i].id;
+    tab.addEventListener('click', () => tabClick(id));
+    tab.querySelector('.tab-close').addEventListener('click', event => { event.stopPropagation(); deleteThread(id); });
+  });
 }
 
 function tabClick(tid){
@@ -86,7 +91,7 @@ async function switchThread(t){
   chatHistory=[];quizData=[];quizIdx=0;quizAnswers={};
   renderTabs();clearMessages();showEmpty();
   try{
-    const data=await fetch(`/api/session/${SESSION_ID}/thread/${t.id}/messages`).then(r=>r.json());
+    const data=await axiomFetch(`/api/session/${SESSION_ID}/thread/${t.id}/messages`).then(r=>r.json());
     const msgs=data.messages||[];
     if(!msgs.length)return;
     hideEmpty();
@@ -102,7 +107,7 @@ async function switchThread(t){
 
 async function newThread(){
   try{
-    const data=await fetch(`/api/session/${SESSION_ID}/thread/new`,{method:'POST'}).then(r=>r.json());
+    const data=await axiomFetch(`/api/session/${SESSION_ID}/thread/new`,{method:'POST'}).then(r=>r.json());
     const t={id:data.thread_id,name:'New Chat'};
     currentThread=t;chatHistory=[];quizData=[];quizIdx=0;quizAnswers={};
     renderTabs();clearMessages();showEmpty();
@@ -111,7 +116,7 @@ async function newThread(){
 
 async function deleteThread(tid){
   try{
-    await fetch(`/api/session/${SESSION_ID}/thread/${tid}/delete`,{method:'DELETE'});
+    await axiomFetch(`/api/session/${SESSION_ID}/thread/${tid}/delete`,{method:'DELETE'});
     threads=threads.filter(t=>t.id!==tid);
     if(currentThread?.id===tid) await newThread();
     else renderTabs();
@@ -195,7 +200,7 @@ async function sendMessage(){
   chatHistory.push({role:'user',content:text});
   scrollToBottom();appendThinking();
   try{
-    const data=await fetch(`/api/session/${SESSION_ID}/thread/${currentThread.id}/chat`,{
+    const data=await axiomFetch(`/api/session/${SESSION_ID}/thread/${currentThread.id}/chat`,{
       method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({message:text,history:chatHistory,thread_name:currentThread.name})
     }).then(r=>r.json());
@@ -233,7 +238,7 @@ async function triggerQuiz(hint=''){
   chatHistory.push({role:'user',content:hint||'Quiz me'});
   appendThinking();
   try{
-    const data=await fetch(`/api/session/${SESSION_ID}/thread/${currentThread.id}/quiz`,{
+    const data=await axiomFetch(`/api/session/${SESSION_ID}/thread/${currentThread.id}/quiz`,{
       method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({topic,num_questions:5,difficulty:'intermediate',thread_name:currentThread.name})
     }).then(r=>r.json());
@@ -318,7 +323,7 @@ async function explainAnswer(qi){
   document.getElementById(`quiz-feedback-${qi}`)?.querySelector('.quiz-explain-row')?.remove();
   appendThinking();isLoading=true;setSend(true);
   try{
-    const data=await fetch(`/api/session/${SESSION_ID}/thread/${currentThread.id}/chat`,{
+    const data=await axiomFetch(`/api/session/${SESSION_ID}/thread/${currentThread.id}/chat`,{
       method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({message:`Explain why "${correct}" is correct for: "${q.question}"`,history:chatHistory,thread_name:currentThread.name})
     }).then(r=>r.json());
@@ -385,7 +390,7 @@ function esc(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').
 function fmt(text){
   if(!text) return '';
   try {
-    return marked.parse(text, { breaks: true, gfm: true });
+    return axiomMarkdown(text, { breaks: true, gfm: true });
   } catch(e) {
     return '<p>' + esc(text) + '</p>';
   }

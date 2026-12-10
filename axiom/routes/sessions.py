@@ -6,7 +6,8 @@ from flask import current_app, jsonify, request
 
 from ..ai.providers import accepts_model, get_preferred_model
 from ..auth import current_user, login_required, owned_session
-from ..handlers import create_handler, discard_handler, get_handler, new_index, set_handler
+from ..ai.retrieval import RAGHelper
+from ..source_state import clear_source, source_text
 from ..models import StudySession, db
 
 
@@ -34,16 +35,15 @@ def api_create_session():
     )
     db.session.add(s)
     db.session.commit()
-    h = create_handler(s, s.provider, s.model)
-    set_handler(s.sid, h)
     return jsonify({"ok": True, "sid": s.sid})
 
 
 @login_required
 def api_session_data(sid):
     s = owned_session(sid)
-    h = get_handler(sid)
-    doc_count = h.get_document_count() if h else 0
+    # Compute a source-based chunk count without initiating paid inference.
+    # Exact persisted index metadata will replace this in the storage milestone.
+    doc_count = len(RAGHelper()._split(source_text(s)))
     return jsonify({
         "sid":           s.sid,
         "topic":         s.topic,
@@ -69,8 +69,10 @@ def api_session_data(sid):
 def api_save_user_notes(sid):
     """Save user-typed notes to the session (used by audio & text sessions)."""
     s    = owned_session(sid)
-    data = request.get_json() or {}
-    s.notes = data.get("notes", "")
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get("notes"), str):
+        return jsonify(ok=False, error="Notes must be text"), 400
+    s.notes = data["notes"]
     db.session.commit()
     return jsonify({"ok": True})
 
@@ -78,27 +80,12 @@ def api_save_user_notes(sid):
 @login_required
 def api_clear_docs(sid):
     s = owned_session(sid)
-    h = get_handler(sid)
-
-    # Delete stored PDF if any
-    if s.pdf_filename:
-        path = os.path.join(current_app.config["UPLOAD_FOLDER"], s.pdf_filename)
-        if os.path.exists(path):
-            os.remove(path)
-        s.pdf_filename = ""
-        s.content_type = "topic"
-
-    s.youtube_url = ""
-    s.summary     = ""
-    s.notes       = ""
+    filename = s.pdf_filename
+    clear_source(s)
     db.session.commit()
-
-    if h:
-        if h.rag_helper is None:
-            h.rag_helper = new_index()
-        else:
-            h.rag_helper.cache_dir = current_app.config["UPLOAD_FOLDER"]
-        h.clear_documents()
+    # Remove only session-owned files after the authoritative clear commits;
+    # never delete the shared content-addressed index from a session operation.
+    _remove_session_files(sid, filename)
 
     return jsonify({"ok": True})
 
@@ -107,19 +94,25 @@ def api_clear_docs(sid):
 def api_delete_session(sid):
     s = owned_session(sid)
 
-    # Clean up stored PDF
-    if s.pdf_filename:
-        path = os.path.join(current_app.config["UPLOAD_FOLDER"], s.pdf_filename)
-        if os.path.exists(path):
-            os.remove(path)
-
-    # Note: embedding cache (embed_<hash>.npz) is NOT deleted here —
-    # it is content-addressed so other sessions may share it.
-    # RAGHelper.clear() deletes it only when explicitly clearing a session.
+    filename = s.pdf_filename
     db.session.delete(s)
     db.session.commit()
-    discard_handler(sid)
+    _remove_session_files(sid, filename)
     return jsonify({"ok": True})
+
+
+def _remove_session_files(sid, filename):
+    uploads = current_app.config["UPLOAD_FOLDER"]
+    names = [f"{sid}_figures.json"]
+    if filename and filename.startswith(f"{sid}_") and os.path.basename(filename) == filename:
+        names.append(filename)
+    for name in names:
+        try:
+            os.remove(os.path.join(uploads, name))
+        except FileNotFoundError:
+            pass
+        except OSError:
+            current_app.logger.warning("Session file cleanup failed; cleanup reconciliation required")
 
 
 def register_routes(app):

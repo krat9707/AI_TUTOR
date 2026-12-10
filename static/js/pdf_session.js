@@ -85,7 +85,7 @@ function startLucideObserver(){
 async function loadPDF(url){
   const container = document.getElementById('pdf-container');
   try {
-    const loadingTask = pdfjsLib.getDocument(url);
+    const loadingTask = pdfjsLib.getDocument({ url, isEvalSupported: false, enableScripting: false });
     pdfDoc = await loadingTask.promise;
     totalPages = pdfDoc.numPages;
     document.getElementById('total-pages').textContent = totalPages;
@@ -302,10 +302,10 @@ function renderOCRView(){
       const md = m[2].trim();
       html += `<div class="ocr-page" id="ocr-page-${pageNum}">
         <div class="ocr-page-label">Page ${pageNum}</div>
-        <div class="ocr-content">${marked.parse(md||'')}</div>
+        <div class="ocr-content">${axiomMarkdown(md||'')}</div>
       </div>`;
     } else if(part.trim()){
-      html += `<div class="ocr-page"><div class="ocr-content">${marked.parse(part.trim())}</div></div>`;
+      html += `<div class="ocr-page"><div class="ocr-content">${axiomMarkdown(part.trim())}</div></div>`;
     }
   }
   container.innerHTML = html || '<div style="padding:40px 32px;color:var(--g4)">No content extracted.</div>';
@@ -393,7 +393,7 @@ async function selExplain(){
   out.textContent = 'Explaining…';
   overlay.style.transform = 'translateY(0)';
   try{
-    const res = await fetch(`/api/session/${SESSION_ID}/text_explain`,{
+    const res = await axiomFetch(`/api/session/${SESSION_ID}/text_explain`,{
       method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({text})
     });
@@ -508,7 +508,7 @@ function drawPageHighlights(pageNum, pageW, pageH){
 // ── ANNOTATIONS PERSISTENCE ───────────────────────────────────────────────
 async function loadAnnotations(){
   try{
-    const res = await fetch(`/api/session/${SESSION_ID}/annotations`);
+    const res = await axiomFetch(`/api/session/${SESSION_ID}/annotations`);
     const data = await res.json();
     annotations = data.annotations || [];
     renderAnnotationsList();
@@ -523,7 +523,7 @@ async function saveAnnotations(){
   renderAnnotationsList();
   sessionStorage.setItem('ann_'+SESSION_ID, JSON.stringify(annotations));
   try{
-    await fetch(`/api/session/${SESSION_ID}/annotations`,{
+    await axiomFetch(`/api/session/${SESSION_ID}/annotations`,{
       method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({annotations})
     });
@@ -548,16 +548,21 @@ function renderAnnotationsList(){
   if(empty) empty.style.display='none';
   if(!list) return;
   list.innerHTML = `<span class="ann-count-lbl">${n} annotation${n===1?'':'s'}</span>` +
-    annotations.map(a=>`
-      <div class="ann-card" data-color="${a.color}" onclick="jumpToAnnotation(${a.id})" style="cursor:pointer">
+    annotations.map((a,i)=>`
+      <div class="ann-card" data-color="${axiomEscape(a.color)}" data-ann-index="${i}" style="cursor:pointer">
         <div class="ann-text">${esc(a.text.slice(0,120))}${a.text.length>120?'…':''}</div>
         <div class="ann-footer">
-          <span class="ann-color-badge">${a.color}${a.page?` · p.${a.page}`:''}</span>
-          <button class="ann-del" onmousedown="event.preventDefault()" onclick="event.stopPropagation();removeAnnotation(${a.id})" title="Remove">
+          <span class="ann-color-badge">${axiomEscape(a.color)}${a.page?` · p.${axiomEscape(a.page)}`:''}</span>
+          <button class="ann-del" onmousedown="event.preventDefault()"  title="Remove">
             <i data-lucide="trash-2"></i>
           </button>
         </div>
       </div>`).join('');
+  list.querySelectorAll('[data-ann-index]').forEach((card, i) => {
+    const id = annotations[i].id;
+    card.addEventListener('click', () => jumpToAnnotation(id));
+    card.querySelector('.ann-del').addEventListener('click', event => { event.stopPropagation(); removeAnnotation(id); });
+  });
 }
 
 function jumpToAnnotation(id){
@@ -717,7 +722,7 @@ async function sendChatMessage(){
   if(!chatThreadId) chatThreadId = 'pdf_chat_' + SESSION_ID;
 
   try{
-    const res = await fetch(`/api/session/${SESSION_ID}/thread/${chatThreadId}/chat`,{
+    const res = await axiomFetch(`/api/session/${SESSION_ID}/thread/${chatThreadId}/chat`,{
       method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({message:msg, history:chatHistory.slice(-8), thread_name:'PDF Chat'})
     });
@@ -769,7 +774,7 @@ async function genSummary(){
   const btn=document.getElementById('summary-gen-btn');
   btn.classList.add('loading'); btn.disabled=true;
   try{
-    const res=await fetch(`/api/session/${SESSION_ID}/summarize`,{method:'POST'});
+    const res=await axiomFetch(`/api/session/${SESSION_ID}/summarize`,{method:'POST'});
     const data=await res.json();
     const text=data.summary||data.result||data.error||'No summary.';
     summaryDone=true; btn.style.display='none';
@@ -787,7 +792,7 @@ async function genQuiz(){
   btn.classList.add('loading'); btn.disabled=true;
   quizData=[]; document.getElementById('quiz-output').innerHTML='';
   try{
-    const res=await fetch(`/api/session/${SESSION_ID}/quiz`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({difficulty:quizDiff,num_questions:quizNq})});
+    const res=await axiomFetch(`/api/session/${SESSION_ID}/quiz`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({difficulty:quizDiff,num_questions:quizNq})});
     const data=await res.json();
     let qs=null;
     if(data.questions) qs=data.questions;
@@ -852,14 +857,15 @@ function updateNotesPreview(){
   if(!ta||!preview)return;
   const text=ta.value||'';
   try{
-    preview.innerHTML=text.trim()?marked.parse(text,{breaks:true,gfm:true}):'';
+    preview.innerHTML=text.trim()?axiomMarkdown(text,{breaks:true,gfm:true}):'';
   }catch(e){preview.textContent=text;}
 }
 
 async function saveNotes(){
   const text=document.getElementById('notes-ta')?.value||'';
   try{
-    await fetch(`/api/session/${SESSION_ID}/notes`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({notes:text})});
+    const response = await axiomFetch(`/api/session/${SESSION_ID}/save_notes`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({notes:text})});
+    if (!response.ok || !(await response.json()).ok) throw new Error('Save failed');
     toast('Notes saved');
   }catch(e){ toast('Save failed'); }
 }
@@ -870,16 +876,17 @@ async function genChapters(){
   const btn=document.getElementById('chapters-gen-btn');
   btn.classList.add('loading'); btn.disabled=true;
   try{
-    const res=await fetch(`/api/session/${SESSION_ID}/text_chapters`,{method:'POST'});
+    const res=await axiomFetch(`/api/session/${SESSION_ID}/text_chapters`,{method:'POST'});
     const data=await res.json();
     if(data.ok&&data.chapters?.length){
       chaptersDone=true; btn.style.display='none';
       document.getElementById('chapters-output').innerHTML=data.chapters.map((c,i)=>`
-        <div class="chapter-card" onclick="jumpToChapter(${JSON.stringify(c.start_snippet||'')})">
+        <div class="chapter-card" data-chapter-index="${i}">
           <div class="chapter-num">Chapter ${i+1}</div>
           <div class="chapter-title">${esc(c.title)}</div>
           <div class="chapter-summary">${esc(c.summary)}</div>
         </div>`).join('');
+      document.querySelectorAll("[data-chapter-index]").forEach((card, i) => card.addEventListener("click", () => jumpToChapter(String(data.chapters[i].start_snippet || ""))));
     }else toast(data.error||'Could not generate chapters.');
   }catch(e){ toast('Network error'); }
   btn.classList.remove('loading'); btn.disabled=false;
@@ -924,7 +931,7 @@ async function startExam(){
   const btn=document.getElementById('exam-start-btn');
   btn.textContent='Generating…'; btn.disabled=true;
   try{
-    const res=await fetch(`/api/session/${SESSION_ID}/exam`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({num_questions:nq,difficulty:diff,time_limit:tlim})});
+    const res=await axiomFetch(`/api/session/${SESSION_ID}/exam`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({num_questions:nq,difficulty:diff,time_limit:tlim})});
     const data=await res.json();
     if(!data.ok){ toast(data.error||'Failed'); btn.textContent='Start Exam'; btn.disabled=false; return; }
     let qs=null;
@@ -1029,7 +1036,7 @@ window.addEventListener('beforeunload',()=>window.speechSynthesis?.cancel());
 let _figuresLoaded=false;
 async function checkFigures(){
   try{
-    const r=await fetch(`/api/session/${SESSION_ID}/ocr_figures`);
+    const r=await axiomFetch(`/api/session/${SESSION_ID}/ocr_figures`);
     const d=await r.json();
     if(d.figures&&d.figures.length>0){
       const btn=document.getElementById('figures-tool-btn'); if(btn) btn.style.display='';
@@ -1042,23 +1049,28 @@ async function loadFigures(){
   const loading=document.getElementById('figures-loading');
   const empty=document.getElementById('figures-empty');
   try{
-    const r=await fetch(`/api/session/${SESSION_ID}/ocr_figures`);
+    const r=await axiomFetch(`/api/session/${SESSION_ID}/ocr_figures`);
     const d=await r.json();
     if(loading) loading.style.display='none';
     const figs=d.figures||[];
     if(!figs.length){ if(empty)empty.style.display='block'; return; }
     _figuresLoaded=true;
-    grid.innerHTML=figs.map((fig,i)=>`
-      <div class="figure-card">
-        <img class="figure-img" src="data:${fig.mime};base64,${fig.b64}" alt="Figure ${i+1} (Page ${fig.page})" loading="lazy"
-             onclick="openLightbox('data:${fig.mime};base64,${fig.b64}','Figure ${i+1}')"/>
-        <div class="figure-footer">
-          <span class="figure-page-lbl"><i data-lucide="file-text" style="width:10px;height:10px;margin-right:3px"></i> Page ${fig.page}</span>
-          <button class="figure-dl-btn" onclick="downloadFigure('data:${fig.mime};base64,${fig.b64}','figure_p${fig.page}_${i+1}')">
-            <i data-lucide="download"></i> Save
-          </button>
-        </div>
-      </div>`).join('');
+    grid.replaceChildren();
+    figs.forEach((fig,i)=>{
+      // Only inert raster image types and base64 data; no executable URLs or handlers.
+      if (!['image/png','image/jpeg','image/webp','image/gif'].includes(fig.mime) || !/^[A-Za-z0-9+/=]+$/.test(fig.b64)) return;
+      const src = `data:${fig.mime};base64,${fig.b64}`;
+      const card = document.createElement('div');
+      card.className = 'figure-card';
+      card.innerHTML = `<img class="figure-img" loading="lazy"/><div class="figure-footer"><span class="figure-page-lbl"></span><button class="figure-dl-btn"><i data-lucide="download"></i> Save</button></div>`;
+      const img = card.querySelector('img');
+      img.src = src;
+      img.alt = `Figure ${i+1} (Page ${fig.page})`;
+      img.addEventListener('click', () => openLightbox(src, `Figure ${i+1}`));
+      card.querySelector('.figure-page-lbl').textContent = `Page ${fig.page}`;
+      card.querySelector('.figure-dl-btn').addEventListener('click', () => downloadFigure(src, `figure_p${Number(fig.page)||0}_${i+1}`));
+      grid.appendChild(card);
+    });
     lucide.createIcons();
   }catch(e){
     if(loading) loading.style.display='none';
@@ -1068,7 +1080,10 @@ async function loadFigures(){
 function openLightbox(src,alt){
   const lb=document.createElement('div');
   lb.className='fig-lightbox';
-  lb.innerHTML=`<img src="${src}" alt="${esc(alt)}"/>`;
+  const image = document.createElement("img");
+  image.src = src;
+  image.alt = alt;
+  lb.appendChild(image);
   lb.onclick=()=>lb.remove();
   document.addEventListener('keydown',function esc(e){ if(e.key==='Escape'){lb.remove();document.removeEventListener('keydown',esc);} });
   document.body.appendChild(lb);
@@ -1084,7 +1099,7 @@ function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').rep
 function fmt(text){
   if(!text) return '';
   try {
-    return marked.parse(text, { breaks: true, gfm: true });
+    return axiomMarkdown(text, { breaks: true, gfm: true });
   } catch(e) {
     return '<p>' + esc(text) + '</p>';
   }

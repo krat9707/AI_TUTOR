@@ -66,8 +66,13 @@ function entrance() {
     setTimeout(() => {
       const el = document.getElementById('toast');
       if (el) {
-        const safeUrl = url.replace(/'/g, "\\'");
-        el.innerHTML = `Using app's quota. <a href="javascript:void(0)" onclick="showSupadataModal('To ensure uninterrupted service, please add your own API key.', '${safeUrl}')" style="text-decoration: underline; color: #93c5fd; cursor: pointer; margin-left: 6px;">Add your own key?</a>`;
+        el.textContent = "Using app's quota. ";
+        const link = document.createElement('button');
+        link.type = 'button';
+        link.textContent = 'Add your own key?';
+        link.style.cssText = 'background:none;border:0;text-decoration:underline;color:#93c5fd;cursor:pointer;margin-left:6px';
+        link.addEventListener('click', () => showSupadataModal('To ensure uninterrupted service, please add your own API key.', url));
+        el.appendChild(link);
         el.classList.add('on');
         clearTimeout(_toastT);
         _toastT = setTimeout(() => {
@@ -75,12 +80,6 @@ function entrance() {
           setTimeout(() => { if (!el.classList.contains('on')) el.textContent = ''; }, 300);
         }, 8000);
         
-        // Debug print to terminal
-        fetch('/api/debug', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ msg: 'TOAST MESSAGE POPPED UP ON YT SESSION PAGE!' })
-        }).catch(e => {});
       }
     }, 1000); // Wait 1s after entrance for better visibility
   }
@@ -141,7 +140,7 @@ function fmtTime(sec) {
 
 async function loadTranscript() {
   try {
-    const res = await fetch(`/api/session/${SESSION_ID}/transcript`);
+    const res = await axiomFetch(`/api/session/${SESSION_ID}/transcript`);
     const data = await res.json();
     if (!data.ok) {
       renderTranscript([]);
@@ -181,14 +180,15 @@ function renderKeyConcepts(concepts) {
   </div>`;
 
   const buttons = `<div class="kc-grid">${concepts.map((c, i) =>
-    `<button class="kc-btn" onclick="openConceptTab('${c.replace(/'/g, "\\'")}')" data-concept="${i}">
+    `<button class="kc-btn" data-concept="${i}">
       <span class="kc-dot"></span>
-      <span class="kc-label">${c}</span>
+      <span class="kc-label">${axiomEscape(c)}</span>
       <svg class="kc-arrow" xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>
     </button>`
   ).join('')}</div>`;
 
   cont.innerHTML = header + buttons;
+  cont.querySelectorAll(".kc-btn").forEach((btn, i) => btn.addEventListener("click", () => openConceptTab(String(concepts[i]))));
 
   // Animate in
   gsap.fromTo('.kc-btn',
@@ -204,7 +204,7 @@ async function generateKeyConcepts(force) {
   const btn = document.getElementById('gen-concepts-btn');
   if (btn) setLoading(btn, true);
   try {
-    const res = await fetch(`/api/session/${SESSION_ID}/key_concepts`, {
+    const res = await axiomFetch(`/api/session/${SESSION_ID}/key_concepts`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ force: !!force })
@@ -244,7 +244,7 @@ function openConceptTab(conceptName) {
   tabBtn.dataset.tab = tabId;
   tabBtn.innerHTML = `
     <i data-lucide="lightbulb"></i>
-    <span class="concept-tab-name">${conceptName}</span>
+    <span class="concept-tab-name">${axiomEscape(conceptName)}</span>
     <span class="concept-tab-close" onclick="event.stopPropagation();closeConceptTab('${tabId}')" title="Close">×</span>
   `;
   tabBtn.addEventListener('click', () => switchTab(tabId));
@@ -264,7 +264,7 @@ function openConceptTab(conceptName) {
         <div class="concept-detail-icon">
           <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/></svg>
         </div>
-        <h3 class="concept-detail-title">${conceptName}</h3>
+        <h3 class="concept-detail-title">${axiomEscape(conceptName)}</h3>
       </div>
       <div class="concept-detail-body" id="concept-body-${tabId}">
         <div class="concept-loading">
@@ -304,7 +304,7 @@ async function fetchConceptExplanation(conceptName, tabId) {
   }
 
   try {
-    const res = await fetch(`/api/session/${SESSION_ID}/explain_concept`, {
+    const res = await axiomFetch(`/api/session/${SESSION_ID}/explain_concept`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ concept: conceptName })
@@ -317,19 +317,21 @@ async function fetchConceptExplanation(conceptName, tabId) {
       gsap.fromTo(bodyEl.firstChild, { opacity: 0, y: 12 }, { opacity: 1, y: 0, duration: .4, ease: 'pop' });
     } else {
       bodyEl.innerHTML = `<div class="tr-empty" style="padding:24px">
-        <p>Could not generate explanation. ${data.error || ''}</p>
-        <button class="gen-btn" onclick="fetchConceptExplanation('${conceptName.replace(/'/g, "\\'")}','${tabId}')" style="margin-top:10px;padding:8px 18px;font-size:12px;max-width:160px">
+        <p>Could not generate explanation. ${axiomEscape(data.error || '')}</p>
+        <button class="gen-btn concept-retry" style="margin-top:10px;padding:8px 18px;font-size:12px;max-width:160px">
           <span class="gen-lbl">↺ Retry</span>
         </button>
       </div>`;
+      bodyEl.querySelector('.concept-retry').addEventListener('click', () => fetchConceptExplanation(conceptName, tabId));
     }
   } catch(e) {
     bodyEl.innerHTML = `<div class="tr-empty" style="padding:24px">
       <p>Network error. Please try again.</p>
-      <button class="gen-btn" onclick="fetchConceptExplanation('${conceptName.replace(/'/g, "\\'")}','${tabId}')" style="margin-top:10px;padding:8px 18px;font-size:12px;max-width:160px">
+      <button class="gen-btn concept-retry" style="margin-top:10px;padding:8px 18px;font-size:12px;max-width:160px">
         <span class="gen-lbl">↺ Retry</span>
       </button>
     </div>`;
+    bodyEl.querySelector('.concept-retry').addEventListener('click', () => fetchConceptExplanation(conceptName, tabId));
   }
 }
 
@@ -388,9 +390,9 @@ function renderTranscript(chunks) {
 
   const groups = groupTranscript(chunks);
   cont.innerHTML = groups.map((g, i) => `
-    <div class="tr-item" data-start="${g.start}" data-idx="${i}" onclick="seekTo(${g.start})">
+    <div class="tr-item" data-start="${Number(g.start) || 0}" data-idx="${i}" onclick="seekTo(${Number(g.start) || 0})">
       <span class="tr-ts">${fmtTime(g.start)}</span>
-      <span class="tr-text">${g.text}</span>
+      <span class="tr-text">${axiomEscape(g.text)}</span>
     </div>
   `).join('');
 
@@ -456,7 +458,7 @@ async function sendMsg() {
   scrollChat();
 
   try {
-    const res = await fetch(`/api/session/${SESSION_ID}/tutor`, {
+    const res = await axiomFetch(`/api/session/${SESSION_ID}/tutor`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ question: text, context: '' })
@@ -500,7 +502,7 @@ function scrollChat() {
 function fmt(text) {
   if (!text) return '';
   try {
-    return marked.parse(text, { breaks: true, gfm: true });
+    return axiomMarkdown(text, { breaks: true, gfm: true });
   } catch(e) {
     // Fallback: escape and return as paragraphs
     return '<p>' + text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') + '</p>';
@@ -511,7 +513,7 @@ function fmt(text) {
 document.getElementById('btn-summary')?.addEventListener('click', async function() {
   setLoading(this, true);
   try {
-    const res  = await fetch(`/api/session/${SESSION_ID}/summarize`, { method:'POST' });
+    const res  = await axiomFetch(`/api/session/${SESSION_ID}/summarize`, { method:'POST' });
     const data = await res.json();
     if (data.ok) {
       renderSummary(data.result, data.result_html);
@@ -544,7 +546,7 @@ document.querySelectorAll('.qpill').forEach(p => {
 document.getElementById('btn-quiz')?.addEventListener('click', async function() {
   setLoading(this, true);
   try {
-    const res  = await fetch(`/api/session/${SESSION_ID}/quiz`, {
+    const res  = await axiomFetch(`/api/session/${SESSION_ID}/quiz`, {
       method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({ num_questions: parseInt(quizCount), difficulty:'intermediate' })
     });
@@ -568,14 +570,14 @@ function renderQuiz(qs) {
   quizData = qs;
   cont.innerHTML = qs.map((q, i) => `
     <div class="quiz-card" id="qc-${i}">
-      <div class="quiz-q">Q${i+1}. ${q.question}</div>
+      <div class="quiz-q">Q${i+1}. ${axiomEscape(q.question)}</div>
       <div class="quiz-options">
         ${(q.options||[]).map((opt,j) => `
           <div class="quiz-opt" onclick="pickOpt(${i},${j})" data-qi="${i}" data-oi="${j}">
-            ${String.fromCharCode(65+j)}. ${opt}
+            ${String.fromCharCode(65+j)}. ${axiomEscape(opt)}
           </div>
         `).join('')}
-        <div class="quiz-exp">${q.explanation||''}</div>
+        <div class="quiz-exp">${axiomEscape(q.explanation||'')}</div>
       </div>
     </div>
   `).join('');
@@ -586,7 +588,7 @@ function renderQuiz(qs) {
 function renderQuizText(text) {
   const cont = document.getElementById('quiz-content');
   if (!cont) return;
-  cont.innerHTML = `<div class="quiz-card"><div class="quiz-q" style="white-space:pre-wrap;font-weight:400;line-height:1.75">${text}</div></div>`;
+  cont.innerHTML = `<div class="quiz-card"><div class="quiz-q" style="white-space:pre-wrap;font-weight:400;line-height:1.75">${axiomEscape(text)}</div></div>`;
   gsap.fromTo('.quiz-card', { opacity:0, y:14 }, { opacity:1, y:0, duration:.4, ease:'pop' });
 }
 
@@ -676,7 +678,7 @@ function updateNotesPreview() {
   if (!ta || !preview) return;
   const text = ta.value || '';
   try {
-    preview.innerHTML = text.trim() ? marked.parse(text, { breaks: true, gfm: true }) : '';
+    preview.innerHTML = text.trim() ? axiomMarkdown(text, { breaks: true, gfm: true }) : '';
   } catch(e) {
     preview.textContent = text;
   }
@@ -685,7 +687,7 @@ function updateNotesPreview() {
 async function saveNotes() {
   const notes = document.getElementById('notes-ta')?.value;
   if (notes === undefined) return;
-  const res = await fetch(`/api/session/${SESSION_ID}/save_notes`, {
+  const res = await axiomFetch(`/api/session/${SESSION_ID}/save_notes`, {
     method:'POST', headers:{'Content-Type':'application/json'},
     body: JSON.stringify({ notes })
   });
@@ -726,7 +728,7 @@ async function startExam() {
   btn.textContent = 'Generating…'; btn.disabled = true;
 
   try {
-    const res  = await fetch(`/api/session/${SESSION_ID}/exam`, {
+    const res  = await axiomFetch(`/api/session/${SESSION_ID}/exam`, {
       method: 'POST', headers: {'Content-Type':'application/json'},
       body: JSON.stringify({ num_questions: nq, difficulty: diff, time_limit: tlim })
     });
@@ -796,7 +798,7 @@ function renderExamQ() {
   document.getElementById('exam-opts').innerHTML = (q.options||[]).map((opt, j) => `
     <div class="exam-opt${examAnswers[examIdx] === j ? ' selected' : ''}"
          onclick="selectExamOpt(${j})" data-oi="${j}">
-      ${String.fromCharCode(65+j)}. ${opt}
+      ${String.fromCharCode(65+j)}. ${axiomEscape(opt)}
     </div>
   `).join('');
 
@@ -964,7 +966,7 @@ window.saveSupadataKey = async function() {
   btn.disabled = true;
 
   try {
-    const res = await fetch('/api/user/supadata_key', {
+    const res = await axiomFetch('/api/user/supadata_key', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ key: keyInput })

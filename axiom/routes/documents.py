@@ -10,7 +10,8 @@ from flask import current_app, jsonify, request, send_from_directory
 from werkzeug.utils import secure_filename
 
 from ..auth import login_required, owned_session
-from ..handlers import new_index, session_handler, set_handler
+from ..handlers import new_index
+from ..source_state import invalidate_source_artifacts
 from ..media import AUDIO_TYPES, AUDIO_UPLOAD_LIMIT, read_pdf_text, save_ocr_figures, transcribe_audio
 from ..models import db
 from ..ocr import ocr_pdf
@@ -50,8 +51,6 @@ def _extract_pdf(index, path, source_key, existing_text):
 @login_required
 def api_upload_doc(sid):
     s = owned_session(sid)
-    h = session_handler(s)
-
     if "file" not in request.files:
         return jsonify({"error": "No file provided"}), 400
     f    = request.files["file"]
@@ -84,15 +83,17 @@ def api_upload_doc(sid):
         path.replace(uploads / save_name)
 
     num_figures = 0
+    if s.embed_key != source_key or s.content_type != ("pdf" if ext == "pdf" else "text"):
+        invalidate_source_artifacts(s)
     if pages is not None or s.embed_key != source_key:
         num_figures = save_ocr_figures(sid, pages or [])
     s.content_type = "pdf" if ext == "pdf" else "text"
     s.pdf_filename = save_name if ext == "pdf" else ""
     s.embed_key = source_key
     s.raw_text = raw_text
+    s.youtube_id = s.youtube_url = s.video_title = s.transcript_json = ""
 
     db.session.commit()
-    h.rag_helper = index
 
     return jsonify({
         "ok":          True,
@@ -157,6 +158,9 @@ def api_upload_audio(sid):
         audio_file.write(audio_bytes)
 
     # ── Persist to session ────────────────────────────────────────────
+    if s.embed_key != embed_key or s.content_type != "audio":
+        invalidate_source_artifacts(s)
+    s.youtube_id = s.youtube_url = s.video_title = s.transcript_json = ""
     s.raw_text     = transcript
     s.embed_key    = embed_key
     s.content_type = "audio"
@@ -170,16 +174,14 @@ def api_upload_audio(sid):
     db.session.commit()
 
     # ── RAG (reuse .npz embedding cache if available) ─────────────────
-    h = session_handler(s)
-    h.rag_helper = new_index()
-    if not h.rag_helper.restore_cache(embed_key, transcript):
-        h.rag_helper.load_raw(transcript, source_key=embed_key)
-    set_handler(sid, h)
+    index = new_index()
+    if not index.restore_cache(embed_key, transcript):
+        index.load_raw(transcript, source_key=embed_key)
 
     return jsonify({
         "ok":                True,
         "transcript_length": len(transcript),
-        "chunks":            h.get_document_count(),
+        "chunks":            index.count(),
         "audio_url":         f"/api/session/{sid}/audio/{name}",
     })
 
