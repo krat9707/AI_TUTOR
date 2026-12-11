@@ -14,6 +14,18 @@ from .services.errors import ServiceError
 MAX_DOCUMENT_BYTES = 32 * 1024 * 1024
 
 
+def write_bytes_atomically(path: Path, content: bytes):
+    """Publish complete bytes on the same filesystem as the staging file."""
+    temporary = None
+    try:
+        with NamedTemporaryFile(dir=path.parent, delete=False) as file:
+            temporary = Path(file.name)
+            file.write(content)
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
 class LocalDocumentSpool:
     def __init__(self, uploads):
         self.root = Path(uploads).resolve() / ".ingestion"

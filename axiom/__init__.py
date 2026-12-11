@@ -33,6 +33,7 @@ def create_app(config=None):
         DB_POOL_TIMEOUT=int(os.getenv("DB_POOL_TIMEOUT", "15")),
         AXIOM_TUTOR_CONCURRENCY=int(os.getenv("AXIOM_TUTOR_CONCURRENCY", "8")),
         UPLOAD_FOLDER=os.getenv("AXIOM_UPLOAD_DIR") or str(root / "uploads"),
+        AVATAR_FOLDER=str(root / "static" / "avatars"),
         MAX_CONTENT_LENGTH=32 * 1024 * 1024,
     )
     if config:
@@ -45,7 +46,7 @@ def create_app(config=None):
 
     @app.errorhandler(ServiceError)
     def service_error(error):
-        return jsonify(ok=False, error=error.message), error.status
+        return jsonify(error.payload()), error.status
 
     # Retain the existing fixture/config override while transitioning away from Flask-SQLAlchemy.
     url = database_url(app.config.get("SQLALCHEMY_DATABASE_URI") or app.config["DATABASE_URL"], root / "instance" / "axiom.db")

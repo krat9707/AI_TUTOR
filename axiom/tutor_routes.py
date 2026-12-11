@@ -5,7 +5,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from .services import chat, sessions, study
+from .services import chat, sessions, study, youtube
 from .services.errors import ServiceError
 
 log = logging.getLogger(__name__)
@@ -69,6 +69,7 @@ TUTOR_ROUTES = (
     TutorRoute("api_rag_query", "rag_query", study.rag_query, body="required"),
     TutorRoute("api_text_chapters", "text_chapters", study.text_chapters),
     TutorRoute("api_text_explain", "text_explain", study.text_explain, body="required"),
+    TutorRoute("api_yt_chapters", "yt_chapters", youtube.chapters, body="optional"),
     TutorRoute("api_get_threads", "threads", chat.threads, method="GET", generates=False),
     TutorRoute("api_new_thread", "thread/new", chat.new_thread, generates=False),
     TutorRoute("api_thread_messages", "thread/{tid}/messages", chat.messages, method="GET", generates=False),

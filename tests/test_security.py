@@ -99,8 +99,8 @@ class SecurityTests(unittest.TestCase):
         self.client.get("/auth/google")
         with self.client.session_transaction() as session:
             state = session["oauth_state"]
-        post.return_value = Mock(ok=True, json=lambda: {"access_token": "fixture-token"})
-        get.return_value = Mock(ok=True, json=lambda: {"sub": "fixture-google-id", "email": "fixture@example.test", "email_verified": True})
+        post.return_value = Mock(status_code=200, json=lambda: {"access_token": "fixture-token"})
+        get.return_value = Mock(status_code=200, json=lambda: {"sub": "fixture-google-id", "email": "fixture@example.test", "email_verified": True})
         self.assertEqual(self.client.get(f"/auth/google/callback?code=fixture&state={state}").status_code, 302)
         with self.app.app_context():
             self.assertIsNone(db.session.query(User).one().google_id)

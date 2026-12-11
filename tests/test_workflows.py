@@ -23,12 +23,12 @@ from axiom.ai.embeddings import CLOUDFLARE_MODEL, DIMENSIONS, EMBED_MODEL, embed
 from axiom.ai.providers import get_base_url
 from axiom.ai.reranking import rerank
 from axiom.ai.retrieval import RAGHelper
-from axiom.handlers import session_handler
 from axiom.media import transcribe_audio
 from axiom.models import StudySession, User
 from axiom.web_db import db
 from axiom.ocr import ocr_pdf
 from axiom.services.document_ingestion import source_key
+from axiom.services.tutoring import build_handler
 from pypdf import PdfWriter
 
 
@@ -68,6 +68,9 @@ class StudyWorkflowTests(unittest.TestCase):
         with app.app_context():
             self.addCleanup(db.engine.dispose)
         return app
+
+    def session_handler(self, study):
+        return build_handler(study, db.session.get(User, study.user_id), self.config["UPLOAD_FOLDER"])
 
     def register_student(self, client, name="student"):
         response = client.post("/api/auth/register", json={
@@ -113,7 +116,7 @@ class StudyWorkflowTests(unittest.TestCase):
         with restarted.app_context():
             study = db.session.query(StudySession).filter_by(sid=sid).one()
             self.assertEqual((study.content_type, study.notes), ("text", "Review lesson"))
-            handler = session_handler(study)
+            handler = self.session_handler(study)
             self.assertEqual(handler.provider, "openrouter")
             self.assertIn("Linear equations", handler.rag_helper.query("equations"))
 
@@ -126,14 +129,14 @@ class StudyWorkflowTests(unittest.TestCase):
         url = f"/api/session/{sid}"
         self.assertTrue(ca.post(f"{url}/upload_doc", data={"file": (io.BytesIO(b"Initial algebra"), "first.txt")}).json["ok"])
         with b.app_context():
-            first = session_handler(db.session.query(StudySession).filter_by(sid=sid).one())
+            first = self.session_handler(db.session.query(StudySession).filter_by(sid=sid).one())
             self.assertEqual(first.provider, "groq")
             self.assertEqual(first.rag_helper.source_text, "Initial algebra")
         self.assertTrue(ca.post("/api/user/model", json={"model_id": "openrouter_free"}).json["ok"])
         self.assertTrue(ca.post(f"{url}/save_notes", json={"notes": "Keep my own notes"}).json["ok"])
         self.assertTrue(ca.post(f"{url}/upload_doc", data={"file": (io.BytesIO(b"Replacement geometry"), "second.txt")}).json["ok"])
         with b.app_context():
-            second = session_handler(db.session.query(StudySession).filter_by(sid=sid).one())
+            second = self.session_handler(db.session.query(StudySession).filter_by(sid=sid).one())
             self.assertEqual(second.provider, "openrouter")
             self.assertEqual(second.rag_helper.source_text, "Replacement geometry")
         self.assertGreater(cb.get(f"{url}/data").json["doc_count"], 0)
@@ -143,7 +146,7 @@ class StudyWorkflowTests(unittest.TestCase):
             self.assertEqual(study.content_type, "topic")
             self.assertFalse(study.raw_text or study.embed_key or study.transcript_json)
             self.assertEqual(study.notes, "Keep my own notes")
-            self.assertIsNone(session_handler(study).rag_helper)
+            self.assertIsNone(self.session_handler(study).rag_helper)
         loaded = cb.get(f"{url}/data").json
         self.assertEqual(loaded["doc_count"], 0)
         self.assertEqual(loaded["notes"], "Keep my own notes")
@@ -154,7 +157,7 @@ class StudyWorkflowTests(unittest.TestCase):
         self.register_student(client)
         sid = client.post("/api/session/create", json={"topic": "Fixture", "provider": "openrouter", "model": "openrouter/free"}).json["sid"]
         with self.new_app().app_context():
-            self.assertEqual(session_handler(db.session.query(StudySession).filter_by(sid=sid).one()).provider, "openrouter")
+            self.assertEqual(self.session_handler(db.session.query(StudySession).filter_by(sid=sid).one()).provider, "openrouter")
 
     def test_study_prompts_inject_session_details_and_source_text(self):
         client = self.new_app().test_client()
@@ -244,7 +247,7 @@ class StudyWorkflowTests(unittest.TestCase):
             session = db.session.get(StudySession, 1)
             self.assertEqual(session.sid, "older-session")
             self.assertEqual(session.annotations_json, "[]")
-            self.assertIn("First lesson", session_handler(session).rag_helper.query("lesson"))
+            self.assertIn("First lesson", self.session_handler(session).rag_helper.query("lesson"))
 
     def test_pdf_upload_reuses_existing_embedding_file(self):
         client = self.new_app().test_client()

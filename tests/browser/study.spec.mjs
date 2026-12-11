@@ -152,3 +152,52 @@ test('PDF upload survives reopen with correctly placed highlights and OCR fallba
   await expect(page.locator('#ocr-view')).toContainText('Fixture first page');
   expect(errors).toEqual([]);
 });
+
+test('Audio and YouTube material reopen with the player, transcript, and saved summary', async ({ page }) => {
+  const headers = await register(page);
+  const audioSid = await createSession(page, headers, 'Sound waves', 'audio');
+  const videoSid = await createSession(page, headers, 'Equations lecture', 'youtube');
+  const pcmLength = 16000;
+  const wave = Buffer.alloc(44 + pcmLength);
+  wave.write('RIFF', 0);
+  wave.writeUInt32LE(wave.length - 8, 4);
+  wave.write('WAVEfmt ', 8);
+  wave.writeUInt32LE(16, 16);
+  wave.writeUInt16LE(1, 20);
+  wave.writeUInt16LE(1, 22);
+  wave.writeUInt32LE(8000, 24);
+  wave.writeUInt32LE(16000, 28);
+  wave.writeUInt16LE(2, 32);
+  wave.writeUInt16LE(16, 34);
+  wave.write('data', 36);
+  wave.writeUInt32LE(pcmLength, 40);
+  const audio = await page.request.post(`/api/session/${audioSid}/upload_audio`, {
+    headers, multipart: { audio: { name: 'lecture.wav', mimeType: 'audio/wav', buffer: wave }, title: 'Sound waves' },
+  });
+  await expect(audio).toBeOK();
+  const { audio_url: audioUrl } = await audio.json();
+  const video = await page.request.post(`/api/session/${videoSid}/add_youtube`, {
+    headers, data: { url: 'https://youtu.be/dQw4w9WgXcQ' },
+  });
+  await expect(video).toBeOK();
+
+  await page.goto('/history');
+  await page.getByRole('link', { name: /Sound waves/ }).click();
+  await expect(page.locator('#session-audio')).toHaveAttribute('src', audioUrl);
+  await expect(page.getByText('Sound waves travel through a medium.')).toBeVisible();
+  const media = await page.request.get(audioUrl, { headers: { Range: 'bytes=0-3' } });
+  expect(media.status()).toBe(206);
+  expect((await media.body()).toString()).toBe('RIFF');
+
+  await page.goto('/history');
+  await page.getByRole('link', { name: /Equations lecture|Fixture lecture/ }).click();
+  await expect(page.locator('#transcript-list')).toContainText('An equation balances both sides.');
+  const summary = page.locator('[data-tab="summary"]');
+  await summary.click();
+  await page.getByRole('button', { name: 'Generate Summary' }).click();
+  await expect(page.locator('#summary-content strong')).toHaveText('equal');
+  await page.reload();
+  await summary.click();
+  await expect(page.locator('#transcript-list')).toContainText('An equation balances both sides.');
+  await expect(page.locator('#summary-content strong')).toHaveText('equal');
+});

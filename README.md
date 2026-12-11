@@ -27,7 +27,7 @@ Axiom uses **Python, FastAPI, and SQLAlchemy** for the migrated backend routes. 
 
 1. **Prepare the material.** Axiom extracts text from PDFs, uses OCR for scanned pages when configured, transcribes audio, and fetches YouTube transcripts. [File uploads](axiom/routes/documents.py) · [YouTube transcripts](axiom/routes/youtube.py)
 2. **Find relevant passages.** When a student asks about a source, Axiom retrieves relevant excerpts and sends them to the selected model with the question. This is retrieval-augmented generation (RAG). Search uses Cloudflare or Voyage embeddings when available and falls back to BM25 keyword search. [Retrieval](axiom/ai/retrieval.py) · [Tutor prompts](axiom/ai/prompts.yaml)
-3. **Save progress.** SQLAlchemy stores accounts, sessions, notes, and interactions in SQLite for local development; PostgreSQL is the target database. Uploaded files and cached indexes are stored on disk so the app can reopen the material later. [Data models](axiom/models.py) · [Session restoration](axiom/handlers.py)
+3. **Save progress.** SQLAlchemy stores accounts, sessions, notes, and interactions in SQLite by default. PostgreSQL is supported and required for production configuration. Uploaded files and cached indexes are stored on disk so the app can reopen the material later. [Data models](axiom/models.py) · [Session restoration](axiom/services/tutoring.py)
 
 ## Run locally
 
@@ -36,7 +36,7 @@ You’ll need Git, Python 3.11 or later, and Poetry.
 ```sh
 git clone https://github.com/krat9707/AI_TUTOR.git
 cd AI_TUTOR
-poetry install
+poetry install -E asgi
 cp .env.example .env
 poetry run python -c "import secrets; print(secrets.token_hex(32))"
 ```
@@ -59,16 +59,15 @@ PDF uploads and pasted/uploaded text use this worker. The browser shows job prog
 
 Open Axiom in your browser and create an account to reach the dashboard. [Open the local app](http://127.0.0.1:5000)
 
-### Try the ASGI entry point
+### ASGI runtime
 
-After the explicit database upgrade, install the optional ASGI dependencies and launch on a separate local port.
+The local launcher starts FastAPI through Uvicorn. To run Uvicorn directly on another local port, use the same app factory.
 
 ```sh
-poetry install -E asgi
 poetry run uvicorn axiom.asgi:create_asgi_app --factory --host 127.0.0.1 --port 5051
 ```
 
-FastAPI handles health checks, session management, PDF/TXT uploads and job status, annotations, study generation, and chat threads. Sign-in and study pages use the Flask adapter, and both runtimes use its signed session cookie. Keep using the same worker command for uploads. If this environment uses PostgreSQL, install both extras with `poetry install -E asgi -E postgres`.
+FastAPI handles all API endpoints, Google sign-in, and access to saved audio and PDF files. Flask still renders HTML pages and serves static assets through the ASGI bridge. Both use the same signed session cookie. If this environment uses PostgreSQL, install both extras with `poetry install -E asgi -E postgres`.
 
 `AXIOM_TUTOR_CONCURRENCY` controls concurrent native generation requests per ASGI process. Its default is 8. Tutor requests return their database connection before calling providers. Generated writes reacquire a connection and check that the source revision is still current.
 
@@ -79,7 +78,7 @@ poetry run python scripts/test_offline.py
 node --test tests/test_ingestion_client.mjs
 ```
 
-The browser tests verify History filters and account isolation across all six session modes. They also cover PDF upload, worker processing, saved highlights, and the OCR text fallback. They use a temporary SQLite database and run on Chromium, Firefox, and WebKit.
+The browser tests verify History filters and account isolation across all six session modes. They cover PDF processing, saved highlights, and the OCR text fallback. They also reopen an audio recording and a YouTube transcript with its saved summary. The suite uses a temporary SQLite database and runs on Chromium, Firefox, and WebKit.
 
 ```sh
 npm --prefix tests/browser ci --omit=optional --ignore-scripts

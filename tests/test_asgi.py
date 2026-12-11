@@ -6,7 +6,8 @@ import unittest
 from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 from sqlalchemy import text
@@ -29,12 +30,13 @@ class ASGITests(unittest.IsolatedAsyncioTestCase):
             "AXIOM_TRUSTED_HOSTS": ("axiom.example.test",), "MAX_CONTENT_LENGTH": 512,
             "SQLALCHEMY_DATABASE_URI": f"sqlite:///{directory / 'fixture.db'}",
             "UPLOAD_FOLDER": str(directory / "uploads"),
+            "AVATAR_FOLDER": str(directory / "avatars"),
         }
         flask_app = create_app(self.config)
         self.flask_app = flask_app
         self.flask = flask_app.test_client()
         self.database = flask_app.extensions["axiom_database"]
-        app = asgi_from_flask(flask_app)
+        app = self.asgi = asgi_from_flask(flask_app)
         await self.enterAsyncContext(app.router.lifespan_context(app))
         self.base_url = "https://axiom.example.test"
         self.client = await self.enterAsyncContext(httpx.AsyncClient(
@@ -46,6 +48,21 @@ class ASGITests(unittest.IsolatedAsyncioTestCase):
         token = "fixture-csrf-token"
         signed = serializer.dumps({"user_id": account.id, "csrf_token": token})
         return {"Cookie": f"session={signed}", "X-CSRF-Token": token}
+
+    def test_all_api_and_oauth_routes_are_native(self):
+        def methods(path, allowed):
+            path = re.sub(r"<(?:[^:<>]+:)?([^<>]+)>", r"{\1}", path)
+            return {(path, method) for method in allowed - {"HEAD", "OPTIONS"}}
+
+        flask_api = set()
+        for route in self.flask_app.url_map.iter_rules():
+            if route.rule.startswith(("/api/", "/auth/")):
+                flask_api.update(methods(route.rule, route.methods))
+        native = set()
+        for route in self.asgi.routes:
+            if getattr(route, "methods", None):
+                native.update(methods(route.path, route.methods))
+        self.assertEqual(flask_api - native, set())
 
     async def test_health_checks_match_flask_and_reject_untrusted_hosts(self):
         headers = ("cache-control", "x-content-type-options", "x-frame-options",
@@ -68,7 +85,7 @@ class ASGITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((response.status_code, response.json()), (503, {"status": "unavailable"}))
         self.assertEqual((await self.client.get("/health/live")).status_code, 200)
 
-    async def test_bridge_preserves_csrf_cookies_and_streamed_body_limits(self):
+    async def test_native_registration_accepts_csrf_from_bridged_page_and_limits_body(self):
         registration = {"username": "fixture", "email": "fixture@example.test", "password": "fixture-password"}
         anonymous = await self.client.post("/api/auth/register", json=registration)
         self.assertEqual(anonymous.status_code, 403)
@@ -88,6 +105,193 @@ class ASGITests(unittest.IsolatedAsyncioTestCase):
         for attribute in ("Secure", "HttpOnly", "SameSite=Lax"):
             self.assertIn(attribute, accepted.headers["set-cookie"])
         self.assertIn("Study History", (await self.client.get("/history")).text)
+
+    async def test_account_routes_preserve_cookie_and_saved_preferences(self):
+        def bridged(**kwargs):
+            self.fail("ASGI account request reached a Flask view")
+
+        names = ("api_register", "api_login", "api_logout", "api_update_profile", "api_upload_avatar",
+                 "api_supadata_key", "api_user_stats", "api_doc_models", "api_set_model", "api_list_models")
+        with patch.dict(self.flask_app.view_functions, dict.fromkeys(names, bridged)):
+            async def csrf(path):
+                page = await self.client.get(path)
+                token = re.search(r'<meta name="csrf-token" content="([^"]+)"', page.text).group(1)
+                return {"X-CSRF-Token": token}
+
+            registration = {"username": "learner", "email": "learner@example.test", "password": "fixture-password"}
+            response = await self.client.post("/api/auth/register", json=registration, headers=await csrf("/register"))
+            self.assertEqual(response.json(), {"ok": True, "redirect": "/dashboard"})
+            headers = await csrf("/dashboard")
+            self.assertEqual((await self.client.get("/api/user/stats")).json(), {
+                "recent": [], "total_interactions": 0, "total_sessions": 0,
+            })
+            created = await self.client.post("/api/session/create", json={"topic": "Geometry"}, headers=headers)
+            self.assertEqual(created.status_code, 200)
+            self.assertEqual((await self.client.get("/api/user/stats")).json()["total_sessions"], 1)
+            updated = await self.client.post("/api/auth/update_profile", json={"full_name": "Fixture Learner"},
+                                             headers=headers)
+            self.assertEqual(updated.status_code, 200)
+            model = await self.client.post("/api/user/model", json={"model_id": "openrouter_free"}, headers=headers)
+            self.assertTrue(model.json().get("ok"), model.text)
+            self.assertTrue((await self.client.get("/api/user/models")).json()["models"])
+            key = await self.client.post("/api/user/supadata_key", json={"key": " fixture-only "}, headers=headers)
+            self.assertEqual(key.json(), {"ok": True})
+
+            bad_avatar = await self.client.post("/api/auth/upload_avatar", headers=headers,
+                                                files={"avatar": ("avatar.png", b"not an image", "image/png")})
+            self.assertEqual(bad_avatar.status_code, 415)
+            image = b"\x89PNG\r\n\x1a\n" + b"synthetic avatar"
+            avatar = await self.client.post("/api/auth/upload_avatar", headers=headers,
+                                            files={"avatar": ("avatar.png", image, "image/png")})
+            self.assertTrue(avatar.json().get("ok"), avatar.text)
+            stored = Path(self.config["AVATAR_FOLDER"]) / Path(avatar.json()["avatar_url"]).name
+            self.assertEqual(stored.read_bytes(), image)
+            with self.database.session() as db:
+                learner = db.query(User).one()
+                self.assertEqual((learner.full_name, learner.supadata_key, learner.avatar_url),
+                                 ("Fixture Learner", "fixture-only", avatar.json()["avatar_url"]))
+                self.assertEqual(db.query(StudySession).one().provider, "openrouter")
+
+            self.assertEqual((await self.client.post("/api/auth/logout", headers=headers)).status_code, 200)
+            self.assertEqual((await self.client.get("/api/user/stats")).status_code, 401)
+            self.assertEqual((await self.client.get("/api/doc-models")).status_code, 200)
+            signed_in = await self.client.post("/api/auth/login", headers=await csrf("/login"),
+                                               json={"identifier": "learner", "password": registration["password"]})
+            self.assertEqual(signed_in.json(), {"ok": True, "redirect": "/dashboard"})
+            self.assertEqual((await self.client.get("/api/user/stats")).status_code, 200)
+
+    async def test_native_google_sign_in_consumes_state_and_persists_identity(self):
+        self.flask_app.config.update(GOOGLE_CLIENT_ID="fixture-client", GOOGLE_CLIENT_SECRET="fixture-secret")
+        self.flask_app.config["GOOGLE_REDIRECT_URI"] = f"{self.base_url}/auth/google/callback"
+
+        def bridged(**kwargs):
+            self.fail("ASGI Google request reached a Flask view")
+
+        with (
+            patch.dict(self.flask_app.view_functions, dict.fromkeys(("google_login", "google_callback"), bridged)),
+            patch("axiom.services.google_login.requests.post", return_value=Mock(
+                status_code=200, json=lambda: {"access_token": "fixture-token"},
+            )) as exchange,
+            patch("axiom.services.google_login.requests.get", return_value=Mock(
+                status_code=200, json=lambda: {"sub": "fixture-google", "email": "fixture@example.test",
+                                       "email_verified": True, "name": "Fixture Student"},
+            )),
+        ):
+            start = await self.client.get("/auth/google")
+            query = parse_qs(urlsplit(start.headers["location"]).query)
+            self.assertEqual(query["code_challenge_method"], ["S256"])
+            invalid = await self.client.get("/auth/google/callback", params={"code": "fixture", "state": "wrong"})
+            self.assertEqual(invalid.headers["location"], "/login")
+            exchange.assert_not_called()
+            start = await self.client.get("/auth/google")
+            query = parse_qs(urlsplit(start.headers["location"]).query)
+            callback = {"code": "fixture", "state": query["state"][0]}
+            result = await self.client.get("/auth/google/callback", params=callback)
+            self.assertEqual(result.headers["location"], "/dashboard")
+            self.assertIn("Secure", result.headers["set-cookie"])
+            self.assertTrue(exchange.call_args.kwargs["data"]["code_verifier"])
+            self.assertEqual((await self.client.get("/api/user/stats")).status_code, 200)
+            replay = await self.client.get("/auth/google/callback", params=callback)
+            self.assertEqual(replay.headers["location"], "/login")
+            exchange.assert_called_once()
+            with self.database.session() as db:
+                self.assertEqual(db.query(User).one().google_id, "fixture-google")
+
+    async def test_native_media_ranges_and_source_ownership(self):
+        with self.database.transaction() as db:
+            owner = User(username="owner", email="owner@example.test", password="fixture-hash")
+            intruder = User(username="reader", email="reader@example.test", password="fixture-hash")
+            audio = StudySession(user=owner, content_type="audio", topic="Untitled")
+            pdf = StudySession(user=owner, content_type="pdf", sid="fixture-pdf", pdf_filename="fixture-pdf_lesson.pdf")
+            db.add_all([audio, pdf, intruder])
+        uploads = Path(self.config["UPLOAD_FOLDER"])
+        (uploads / pdf.pdf_filename).write_bytes(b"%PDF-fixture")
+        (uploads / f"{pdf.sid}_figures.json").write_text('[{"page": 1}]')
+        audio_source = b"synthetic audio"
+        path = f"/api/session/{audio.sid}"
+        pdf_path = "/api/session/fixture-pdf"
+        headers = self.credentials(owner)
+        other_headers = self.credentials(intruder)
+
+        def bridged(**kwargs):
+            self.fail("ASGI media request reached a Flask view")
+
+        with (
+            patch.dict(self.flask_app.view_functions, dict.fromkeys(
+                ("api_upload_audio", "serve_audio", "serve_pdf", "api_ocr_figures"), bridged,
+            )),
+            patch("axiom.services.media_sources.transcribe_audio", return_value="A saved transcript") as transcribe,
+        ):
+            files = {"audio": ("recording.wav", audio_source, "audio/wav")}
+            rejected = await self.client.post(f"{path}/upload_audio", files=files, headers=other_headers)
+            self.assertEqual(rejected.status_code, 404)
+            transcribe.assert_not_called()
+            for _ in range(2):
+                submitted = await self.client.post(f"{path}/upload_audio", files=files, data={"title": "Lecture"},
+                                                   headers=headers)
+                self.assertTrue(submitted.json().get("ok"), submitted.text)
+            transcribe.assert_called_once_with(audio_source, "recording.wav")
+            audio_url = submitted.json()["audio_url"]
+            audio_range = await self.client.get(audio_url, headers={**headers, "Range": "bytes=2-5"})
+            self.assertEqual((audio_range.status_code, audio_range.content), (206, audio_source[2:6]))
+            self.assertEqual(audio_range.headers["content-range"], f"bytes 2-5/{len(audio_source)}")
+            denied = await self.client.get(audio_url, headers={**other_headers, "Range": "bytes=0-1"})
+            self.assertEqual(denied.status_code, 404)
+
+            pdf_range = await self.client.get(f"{pdf_path}/pdf/lesson.pdf", headers={**headers, "Range": "bytes=0-4"})
+            self.assertEqual((pdf_range.status_code, pdf_range.content), (206, b"%PDF-"))
+            self.assertEqual(pdf_range.headers["content-type"], "application/pdf")
+            head = await self.client.head(f"{pdf_path}/pdf/lesson.pdf", headers=headers)
+            self.assertEqual((head.status_code, head.content), (200, b""))
+            figures = await self.client.get(f"{pdf_path}/ocr_figures", headers=headers)
+            self.assertEqual(figures.json(), {"ok": True, "figures": [{"page": 1}]})
+            with self.database.session() as db:
+                saved = db.get(StudySession, audio.id)
+                self.assertEqual((saved.topic, saved.raw_text), ("Lecture", "A saved transcript"))
+
+    async def test_native_youtube_import_preserves_timestamps_chapters_and_quota_errors(self):
+        with self.database.transaction() as db:
+            owner = User(username="owner", email="owner@example.test", password="fixture-hash")
+            study = StudySession(user=owner, content_type="youtube")
+            db.add(study)
+        headers = self.credentials(owner)
+        path = f"/api/session/{study.sid}"
+        body = {"url": "https://youtu.be/dQw4w9WgXcQ"}
+
+        def bridged(**kwargs):
+            self.fail("ASGI YouTube request reached a Flask view")
+
+        with (
+            patch.dict(self.flask_app.view_functions, dict.fromkeys(
+                ("api_add_youtube", "api_transcript", "api_yt_chapters"), bridged,
+            )),
+            patch("axiom.services.youtube._fetch_yt_transcript") as provider,
+            patch("axiom.services.youtube._fetch_title", return_value="Recorded lecture"),
+            patch.object(StudyAssistantHandler, "run_tutor_prompt") as generate,
+        ):
+            invalid = await self.client.post(f"{path}/add_youtube", headers=headers,
+                                             json={"url": "https://example.test/video"})
+            self.assertEqual(invalid.status_code, 400)
+            provider.assert_not_called()
+            provider.side_effect = RuntimeError("QUOTA_EXHAUSTED")
+            limited = await self.client.post(f"{path}/add_youtube", headers=headers, json=body)
+            self.assertEqual((limited.status_code, limited.json()["error_code"]), (429, "QUOTA_EXHAUSTED"))
+            provider.side_effect = None
+            provider.return_value = {"content": [{"text": "An equation balances both sides.", "offset": 2400}]}, "pool"
+            added = await self.client.post(f"{path}/add_youtube", headers=headers, json=body)
+            self.assertEqual((added.status_code, added.json()["key_source"]), (200, "pool"))
+            generate.return_value = '[{"title": "Equations", "summary": "Keep both sides equal", "start": 2.4}]'
+            generated = await self.client.post(f"{path}/yt_chapters", headers=headers)
+            self.assertFalse(generated.json()["cached"])
+            self.assertIn("[0:02] An equation balances both sides.", generate.call_args.args[0])
+            cached = await self.client.post(f"{path}/yt_chapters", headers=headers)
+            self.assertTrue(cached.json()["cached"])
+            generate.assert_called_once()
+            viewed = await self.client.get(f"{path}/transcript", headers=headers)
+            self.assertEqual(viewed.json(), {
+                "ok": True, "title": "Recorded lecture", "chapters": generated.json()["chapters"],
+                "chunks": [{"text": "An equation balances both sides.", "start": 2.4}],
+            })
 
     async def test_factory_requires_explicit_migration(self):
         from axiom.asgi import create_asgi_app

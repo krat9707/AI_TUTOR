@@ -217,6 +217,8 @@ class PostgresTests(unittest.TestCase):
                         # The only database connection must be available while the provider waits.
                         current = await client.get(f"{path}/data")
                         self.assertEqual(current.status_code, 200)
+                        stats = await client.get("/api/user/stats")
+                        self.assertEqual((stats.status_code, stats.json()["total_sessions"]), (200, 1))
                         cleared = await client.post(f"{path}/clear_docs")
                         self.assertEqual(cleared.status_code, 200)
                         # A second provider request waits for the single generation slot.

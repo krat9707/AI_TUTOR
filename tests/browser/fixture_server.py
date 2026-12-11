@@ -74,6 +74,14 @@ def main():
         stack.enter_context(patch.object(socket.socket, "connect_ex", deny_network))
         stack.enter_context(patch("axiom.ai.retrieval.embedding_models", return_value={}))
         stack.enter_context(patch("axiom.services.document_ingestion.ocr_pdf", return_value=None))
+        stack.enter_context(patch("axiom.services.media_sources.transcribe_audio",
+                                  return_value="Sound waves travel through a medium."))
+        stack.enter_context(patch("axiom.services.youtube._fetch_yt_transcript", return_value=(
+            {"content": [{"text": "An equation balances both sides.", "offset": 2400}]}, "pool",
+        )))
+        stack.enter_context(patch("axiom.services.youtube._fetch_title", return_value="Fixture lecture"))
+        stack.enter_context(patch("axiom.ai.assistant.StudyAssistantHandler.summarize_content",
+                                  return_value="## Main idea\n\nKeep both sides **equal**."))
         uploads = str(root / "uploads")
         app = create_app({
             "TESTING": True, "AXIOM_ENV": "test", "SECRET_KEY": secrets.token_hex(32),

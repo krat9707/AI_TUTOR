@@ -167,7 +167,7 @@ class IngestionTests(unittest.TestCase):
     def test_audio_replacement_supersedes_document_job(self):
         pending = self.enqueue(b"Pending doc")
         work = jobs.claim(self.worker, pending)
-        with patch("axiom.routes.documents.transcribe_audio", return_value="Synthetic audio transcript"):
+        with patch("axiom.services.media_sources.transcribe_audio", return_value="Synthetic audio transcript"):
             response = self.client.post(f"/api/session/{self.sid}/upload_audio", headers=self.headers,
                                         data={"audio": (io.BytesIO(b"synthetic-audio-fixture"), "fixture.wav"), "title": "Audio"})
         self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
@@ -181,13 +181,13 @@ class IngestionTests(unittest.TestCase):
     def test_youtube_replacement_and_host_validation(self):
         from unittest.mock import Mock
         pending = self.enqueue(b"Pending doc")
-        with patch("axiom.routes.youtube._fetch_yt_transcript") as provider:
+        with patch("axiom.services.youtube._fetch_yt_transcript") as provider:
             invalid = self.client.post(f"/api/session/{self.sid}/add_youtube", headers=self.headers,
                                        json={"url": "https://example.test/watch?v=dQw4w9WgXcQ"})
             self.assertEqual(invalid.status_code, 400)
             provider.assert_not_called()
             provider.return_value = ({"content": [{"text": "Synthetic transcript", "offset": 1500}]}, "pool")
-            with patch("axiom.routes.youtube.requests.get", return_value=Mock(status_code=200, json=lambda: {"title": "Fixture"})):
+            with patch("axiom.services.youtube.requests.get", return_value=Mock(status_code=200, json=lambda: {"title": "Fixture"})):
                 response = self.client.post(f"/api/session/{self.sid}/add_youtube", headers=self.headers,
                                             json={"url": "https://youtu.be/dQw4w9WgXcQ"})
         self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
