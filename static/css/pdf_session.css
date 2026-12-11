@@ -239,9 +239,22 @@ body{font-family:'DM Sans',sans-serif;background:var(--white);color:var(--black)
 .pdf-page-wrap canvas{display:block}
 
 /* Text layer — transparent spans on top of canvas for selection */
-.pdf-text-layer{position:absolute;inset:0;overflow:hidden;line-height:1;pointer-events:none}
+.pdf-text-layer{
+  --scale-round-x:1px;
+  --scale-round-y:1px;
+  position:absolute;inset:0;overflow:hidden;line-height:1;pointer-events:none;
+  transform-origin:top left;text-size-adjust:none;forced-color-adjust:none;
+}
 .pdf-text-layer.active{pointer-events:all}
-.pdf-text-layer span{position:absolute;white-space:pre;cursor:text;transform-origin:0 0;color:transparent;pointer-events:all}
+.pdf-text-layer :is(span,br){position:absolute;white-space:pre;cursor:text;transform-origin:top left;color:transparent;user-select:text}
+.pdf-text-layer .markedContent{display:contents}
+.pdf-text-layer span:not(.markedContent){
+  font-size:calc(var(--total-scale-factor) * var(--min-font-size, 1) * var(--font-height, 0));
+  transform:rotate(var(--rotate, 0deg)) scaleX(var(--scale-x, 1)) scale(calc(1 / var(--min-font-size, 1)));
+}
+.pdf-text-layer[data-main-rotation="90"]{transform:rotate(90deg) translateY(-100%)}
+.pdf-text-layer[data-main-rotation="180"]{transform:rotate(180deg) translate(-100%, -100%)}
+.pdf-text-layer[data-main-rotation="270"]{transform:rotate(270deg) translateX(-100%)}
 .pdf-text-layer ::selection{background:rgba(26,110,255,.25)}
 
 /* Annotation layer — highlight rects drawn here */

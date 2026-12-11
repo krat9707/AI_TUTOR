@@ -2,15 +2,16 @@
 CustomEase.create("smooth","M0,0 C0.16,0 0.17,0.96 0.48,0.98 0.7,1 0.84,1 1,1");
 CustomEase.create("pop","M0,0 C0.12,0 0.16,1.12 0.5,1.04 0.7,1 0.84,1 1,1");
 
-// ── PDF.js setup ───────────────────────────────────────────────────────────
-pdfjsLib.GlobalWorkerOptions.workerSrc =
-  'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+// Keep the viewer, worker, and rendering assets on the same PDF.js release.
+const PDFJS_DIST = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/';
 
 // ── State ──────────────────────────────────────────────────────────────────
+let pdfjs         = null;
 let pdfDoc        = null;
 let pdfScale      = 1.2;
 let pdfRendering  = {};        // pageNum → true while rendering
 let pdfRendered   = {};        // pageNum → true once done
+let pageObserver  = null;
 let totalPages    = 0;
 let currentView   = 'pdf';     // 'pdf' | 'ocr'
 
@@ -85,7 +86,15 @@ function startLucideObserver(){
 async function loadPDF(url){
   const container = document.getElementById('pdf-container');
   try {
-    const loadingTask = pdfjsLib.getDocument({ url, isEvalSupported: false, enableScripting: false });
+    pdfjs = await import(`${PDFJS_DIST}legacy/build/pdf.min.mjs`);
+    pdfjs.GlobalWorkerOptions.workerSrc = `${PDFJS_DIST}legacy/build/pdf.worker.min.mjs`;
+    const loadingTask = pdfjs.getDocument({
+      url,
+      cMapUrl: `${PDFJS_DIST}cmaps/`,
+      iccUrl: `${PDFJS_DIST}iccs/`,
+      standardFontDataUrl: `${PDFJS_DIST}standard_fonts/`,
+      wasmUrl: `${PDFJS_DIST}wasm/`,
+    });
     pdfDoc = await loadingTask.promise;
     totalPages = pdfDoc.numPages;
     document.getElementById('total-pages').textContent = totalPages;
@@ -124,7 +133,8 @@ async function loadPDF(url){
 }
 
 function setupPageObserver(){
-  const obs = new IntersectionObserver((entries)=>{
+  pageObserver?.disconnect();
+  pageObserver = new IntersectionObserver((entries)=>{
     entries.forEach(entry=>{
       if(entry.isIntersecting){
         const page = parseInt(entry.target.dataset.page);
@@ -135,24 +145,27 @@ function setupPageObserver(){
     });
   },{root: document.getElementById('pdf-container'), rootMargin:'200px 0px', threshold:0.01});
 
-  document.querySelectorAll('.pdf-page-wrap').forEach(w=>obs.observe(w));
+  document.querySelectorAll('.pdf-page-wrap').forEach(w=>pageObserver.observe(w));
 }
 
 async function renderPage(pageNum){
   if(pdfRendering[pageNum] || pdfRendered[pageNum]) return;
   if(!pdfDoc || pageNum < 1 || pageNum > totalPages) return;
-  pdfRendering[pageNum] = true;
+  const pending = pdfRendering;
+  pending[pageNum] = true;
 
   try {
     const page = await pdfDoc.getPage(pageNum);
+    if(pending !== pdfRendering) return;
     const viewport = page.getViewport({scale: pdfScale});
 
     const wrap = document.getElementById(`pdf-page-${pageNum}`);
-    if(!wrap){ pdfRendering[pageNum]=false; return; }
+    if(!wrap) return;
 
     wrap.innerHTML = '';
     wrap.style.width  = viewport.width  + 'px';
     wrap.style.height = viewport.height + 'px';
+    wrap.style.setProperty('--total-scale-factor', viewport.scale * viewport.userUnit);
 
     // Canvas
     const canvas = document.createElement('canvas');
@@ -161,7 +174,8 @@ async function renderPage(pageNum){
     canvas.style.display = 'block';
     wrap.appendChild(canvas);
 
-    await page.render({canvasContext: canvas.getContext('2d'), viewport}).promise;
+    await page.render({canvas, viewport}).promise;
+    if(pending !== pdfRendering) return;
 
     // Text layer
     const textLayerDiv = document.createElement('div');
@@ -169,13 +183,13 @@ async function renderPage(pageNum){
     textLayerDiv.dataset.page = pageNum;
     wrap.appendChild(textLayerDiv);
 
-    const textContent = await page.getTextContent();
-    await pdfjsLib.renderTextLayer({
-      textContent,
+    const textLayer = new pdfjs.TextLayer({
+      textContentSource: page.streamTextContent(),
       container: textLayerDiv,
       viewport,
-      textDivs: [],
-    }).promise;
+    });
+    await textLayer.render();
+    if(pending !== pdfRendering) return;
 
     // Annotation layer
     const annLayer = document.createElement('div');
@@ -189,9 +203,10 @@ async function renderPage(pageNum){
     pdfRendered[pageNum] = true;
 
   } catch(e){
-    console.error(`[PDF.js] Render page ${pageNum} failed:`, e);
+    if(pending === pdfRendering) console.error(`[PDF.js] Render page ${pageNum} failed:`, e);
+  } finally {
+    delete pending[pageNum];
   }
-  pdfRendering[pageNum] = false;
 }
 
 // Re-render all currently rendered pages (for zoom)
@@ -312,7 +327,7 @@ function renderOCRView(){
 }
 
 // ── SELECTION — PDF TEXT LAYER ─────────────────────────────────────────────
-document.addEventListener('mouseup', (e)=>{
+document.addEventListener('mouseup', ()=>{
   if(currentView !== 'pdf') return;
   const sel = window.getSelection();
   if(!sel || sel.isCollapsed || !sel.toString().trim()){
@@ -320,23 +335,29 @@ document.addEventListener('mouseup', (e)=>{
     return;
   }
 
-  // Find which page this selection is in
-  let pageNum = 0;
-  let node = sel.anchorNode;
-  while(node){
-    if(node.classList?.contains('pdf-text-layer')){ pageNum = parseInt(node.dataset.page)||0; break; }
-    node = node.parentElement;
+  // WebKit can anchor a selection at the page wrapper for the first word.
+  const anchor = sel.anchorNode;
+  const element = anchor instanceof Element ? anchor : anchor?.parentElement;
+  const wrap = element?.closest('.pdf-page-wrap');
+  const textLayer = wrap?.querySelector('.pdf-text-layer');
+  const range = sel.getRangeAt(0).cloneRange();
+  if(!textLayer || !range.intersectsNode(textLayer)){ hideSelToolbar(); return; }
+
+  // Keep the range inside the text layer so its outer box is excluded from highlights.
+  const layerRange = document.createRange();
+  layerRange.selectNodeContents(textLayer);
+  if(range.compareBoundaryPoints(Range.START_TO_START, layerRange) < 0) {
+    range.setStart(layerRange.startContainer, layerRange.startOffset);
   }
-  if(!pageNum){ hideSelToolbar(); return; }
+  if(range.compareBoundaryPoints(Range.END_TO_END, layerRange) > 0) {
+    range.setEnd(layerRange.endContainer, layerRange.endOffset);
+  }
 
   _selText = sel.toString().trim();
-  _selPage = pageNum;
+  _selPage = Number(wrap.dataset.page);
 
   // Compute rects relative to page wrap
-  const wrap = document.getElementById(`pdf-page-${pageNum}`);
-  if(!wrap){ hideSelToolbar(); return; }
   const wRect = wrap.getBoundingClientRect();
-  const range = sel.getRangeAt(0);
   const clientRects = Array.from(range.getClientRects());
   _selRects = clientRects.map(r=>({
     x: (r.left - wRect.left) / wRect.width,
