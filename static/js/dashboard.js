@@ -144,49 +144,35 @@ async function handleFile(file) {
 async function doLink() {
   const url = document.getElementById('link-url')?.value.trim();
   if (!url) { toast('Enter a URL first.'); return; }
-  const goBtn = document.querySelector('#modal-link .mbtn-go');
-  if (goBtn) { goBtn.textContent = 'Fetching…'; goBtn.disabled = true; }
+  const button = document.querySelector('#modal-link .mbtn-go');
+  if (button?.disabled) return;
+  if (button) {
+    button.textContent = 'Submitting…';
+    button.disabled = true;
+  }
   closeModal('modal-link');
   prog('Creating space…', 15);
   try {
-    const sd = await createStudySession('YouTube Video', 'youtube');
-    if (!sd?.ok) { toast(sd?.error || 'Failed.'); hideProg(); resetLinkBtn(); return; }
-    prog('Fetching transcript…', 45);
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), 120000);
-    let yd;
-    try {
-      const res = await axiomFetch(`/api/session/${sd.sid}/add_youtube`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url }), signal: ctrl.signal
-      });
-      clearTimeout(t); yd = await res.json();
-    } catch (err) {
-      clearTimeout(t);
-      toast(err.name === 'AbortError' ? 'Timed out.' : 'Network error.');
-      hideProg(); resetLinkBtn(); return;
-    }
-    if (!yd?.ok) { 
-      if (yd?.error_code === 'QUOTA_EXHAUSTED' || yd?.error_code === 'USER_KEY_EXHAUSTED') {
-        showSupadataPopup(yd.error || 'Quota exhausted. Please provide your Supadata API key.', url);
-        hideProg(); resetLinkBtn(); return;
-      }
-      toast(yd?.error || 'Could not fetch transcript.'); 
-      hideProg(); resetLinkBtn(); return; 
-    }
-    
-    if (yd?.key_source === 'pool') {
-      sessionStorage.setItem('pool_quota', '1');
-      sessionStorage.setItem('pool_quota_url', url);
-    }
+    const created = await createStudySession('YouTube Video', 'youtube');
+    if (!created?.ok) { toast(created?.error || 'Could not create the session.'); return; }
+    prog('Submitting YouTube link…', 45);
+    const response = await axiomFetch(`/api/session/${created.sid}/add_youtube`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url })
+    });
+    const receipt = await response.json();
+    if (!response.ok || !receipt.ok) { toast(receipt.error || 'Could not queue the transcript.'); return; }
+    location.href = `/session/${created.sid}`;
+  } catch (_) {
+    toast('Unable to submit the link. Check History for the session.');
+  } finally {
     hideProg();
-    location.href = `/session/${sd.sid}`;
-  } catch (e) { toast('Something went wrong.'); hideProg(); resetLinkBtn(); }
-}
-
-function resetLinkBtn() {
-  const b = document.querySelector('#modal-link .mbtn-go');
-  if (b) { b.textContent = 'Start learning →'; b.disabled = false; }
+    if (button) {
+      button.textContent = 'Start learning →';
+      button.disabled = false;
+    }
+  }
 }
 
 document.getElementById('link-url')?.addEventListener('keydown', e => { if (e.key === 'Enter') doLink(); });
@@ -587,52 +573,4 @@ async function doAudio() {
     btn.textContent = 'Transcribe & Study →';
     btn.disabled = false;
   }
-}
-
-/* ─────────────────────────────────────────────
-   SUPADATA QUOTA POPUP
-───────────────────────────────────────────── */
-let _pendingYtUrl = '';
-
-function showSupadataPopup(msg, url) {
-  _pendingYtUrl = url;
-  const popup = document.getElementById('supadata-popup');
-  if (popup) {
-    const msgEl = document.getElementById('supadata-popup-msg');
-    if (msgEl) msgEl.textContent = msg;
-    popup.classList.remove('hidden');
-  }
-}
-
-function closeSupadataPopup() {
-  const popup = document.getElementById('supadata-popup');
-  if (popup) popup.classList.add('hidden');
-}
-
-async function saveSupadataKey() {
-  const key = document.getElementById('supadata-api-key')?.value.trim();
-  if (!key) { toast('Please enter a key'); return; }
-  
-  const btn = document.getElementById('supadata-save-btn');
-  if (btn) { btn.textContent = 'Saving...'; btn.disabled = true; }
-  
-  try {
-    const res = await api('/api/user/supadata_key', { key });
-    if (res.ok) {
-      toast('Key saved successfully!');
-      closeSupadataPopup();
-      if (window._successSid) {
-        window.location.href = `/session/${window._successSid}`;
-      } else if (_pendingYtUrl) {
-        const urlInput = document.getElementById('link-url');
-        if (urlInput) urlInput.value = _pendingYtUrl;
-        doLink();
-      }
-    } else {
-      toast(res.error || 'Invalid key');
-    }
-  } catch (e) {
-    toast('Network error');
-  }
-  if (btn) { btn.textContent = 'Save & Retry'; btn.disabled = false; }
 }

@@ -55,7 +55,7 @@ Start the ingestion worker in another terminal in the same project:
 poetry run python -m axiom.worker
 ```
 
-PDF, audio, and pasted or uploaded text use this worker. The browser shows job progress and can reopen a pending session after a refresh.
+PDF, audio, pasted or uploaded text, and YouTube imports use this worker. The browser shows job progress and can reopen a pending session after a refresh.
 
 Open Axiom in your browser and create an account to reach the dashboard. [Open the local app](http://127.0.0.1:5000)
 
@@ -78,7 +78,7 @@ poetry run python scripts/test_offline.py
 node --test tests/test_ingestion_client.mjs
 ```
 
-The browser tests verify History filters and account isolation across all six session modes. They cover PDF processing, saved highlights, and the OCR text fallback. They also reopen an audio recording and a YouTube transcript with its saved summary. The suite uses a temporary SQLite database and runs on Chromium, Firefox, and WebKit.
+The browser tests verify History filters and account isolation across all six session modes. They cover PDF processing, saved highlights, and the OCR text fallback. They also reopen audio and YouTube material, verify saved summaries, and resume a quota-limited YouTube import from History. The suite uses a temporary SQLite database and runs on Chromium, Firefox, and WebKit.
 
 ```sh
 npm --prefix tests/browser ci --omit=optional --ignore-scripts
@@ -102,6 +102,6 @@ With `initdb` and `pg_ctl` on your PATH, run `poetry run python scripts/test_pos
 
 The relational transfer command `poetry run python -m axiom.migrations copy-sqlite --source /path/to/backup.db` requires an explicitly configured, already-migrated, empty `DATABASE_URL` target. It copies a consistent read-only SQLite snapshot, checks each table's row counts and digests, preserves primary keys/password hashes and refuses a nonempty destination or active ingestion jobs. It does not transfer media or caches; do not perform a live cutover based on relational data alone.
 
-Web and worker must point to the same database and `AXIOM_UPLOAD_DIR` (defaults to the project's `uploads/` path). The current local filesystem spool is private to the service, and not yet a cloud object-store adapter. PDF, text, and audio jobs report durable queued/running/succeeded/failed/cancelled status, lease/heartbeat, bounded retries, and source-generation fencing. Upload status is restricted to its owning account and session. Terminal staged inputs are reconciled after a grace period. Published-file garbage collection and migration to private cloud storage are still required. New source cache keys include a full content digest and stable account identity; existing legacy cache records have not been migrated. YouTube uses fenced source replacement within its request.
+Web and worker must point to the same database and `AXIOM_UPLOAD_DIR` (defaults to the project's `uploads/` path). The current local filesystem spool is private to the service, and not yet a cloud object-store adapter. PDF, text, audio, and YouTube jobs report durable queued/running/succeeded/failed/cancelled status, lease/heartbeat, bounded retries, and source-generation fencing. Upload status is restricted to its owning account and session. Terminal staged inputs are reconciled after a grace period. Published-file garbage collection and migration to private cloud storage are still required. New source cache keys include a full content digest and stable account identity; existing legacy cache records have not been migrated. YouTube links return a job receipt. A worker fetches and indexes the transcript using the account’s current key or the app’s key pool. A quota-limited import can be retried from the same study session after updating the key.
 
 Liveness: `/health/live`; database readiness: `/health/ready`. These do not measure worker availability or provider health. Do not deploy this interim implementation as a production-ready release.

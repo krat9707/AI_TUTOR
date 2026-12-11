@@ -82,6 +82,7 @@
     {% endif %}
 
     {% if session.content_type == 'youtube' %}
+    {% if yt_id %}
     <!-- YouTube embed -->
     <div class="yt-area">
       <div class="yt-embed">
@@ -94,6 +95,7 @@
         </iframe>
       </div>
     </div>
+    {% endif %}
 
     <!-- Transcript / Key Concepts panel -->
     <div class="transcript-area">
@@ -106,6 +108,7 @@
           <i data-lucide="lightbulb"></i>
           Key Concepts
         </button>
+        <button class="tr-tab" type="button" onclick="showSupadataModal()">Supadata key</button>
       </div>
       <div class="tr-content" id="transcript-list">
         <!-- Filled by JS via /api/session/SID/transcript -->
@@ -406,15 +409,15 @@
 <!-- ── SUPADATA MODAL ── -->
 <div class="modal-bg" id="supadata-modal">
   <div class="modal">
-    <h3 id="supadata-popup-title">Quota Exhausted</h3>
-    <p class="sub" id="supadata-popup-msg">To continue loading transcripts, please provide your Supadata API key.</p>
+    <h3>Supadata key</h3>
+    <p class="sub">Use your own Supadata key for future YouTube imports.</p>
     <div class="mf">
       <div>
-        <input type="text" id="supadata-api-key" placeholder="Enter Supadata API Key" style="width:100%;background:rgba(0,0,0,0.2);border:1px solid var(--border);padding:12px;border-radius:8px;color:var(--text);margin-bottom:16px;">
+        <input type="password" id="supadata-api-key" aria-label="Supadata API key" maxlength="200" placeholder="Enter Supadata API Key" style="width:100%;background:rgba(0,0,0,0.2);border:1px solid var(--border);padding:12px;border-radius:8px;color:var(--text);margin-bottom:16px;">
       </div>
       <div class="mactions">
         <button class="mbtn mbtn-cancel" onclick="closeSupadataModal()">Cancel</button>
-        <button class="mbtn mbtn-go" id="supadata-save-btn" onclick="saveSupadataKey()">Save & Retry</button>
+        <button class="mbtn mbtn-go" id="supadata-save-btn" onclick="saveSupadataKey()">Save key</button>
       </div>
     </div>
   </div>

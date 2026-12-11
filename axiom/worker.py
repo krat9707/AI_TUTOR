@@ -11,9 +11,10 @@ from dotenv import load_dotenv
 
 from .database import Database, database_url
 from .migrations import assert_current
-from .services import jobs
+from .services import jobs, youtube
 from .services.audio_ingestion import TranscriptionFailed, prepare_audio
 from .services.document_ingestion import InvalidDocument, discard_candidates, prepare_document
+from .services.errors import ServiceError
 from .storage import LocalSourceSpool, sweep_terminal_inputs
 
 log = logging.getLogger(__name__)
@@ -32,6 +33,7 @@ def process_once(database: Database, upload_dir: str, job_id: str | None = None)
     work = jobs.claim(database, job_id)
     if work is None:
         return False
+    kind = jobs.source_kind(work.name)
     uploads = Path(upload_dir).resolve()
     spool = LocalSourceSpool(uploads)
     stop = threading.Event()
@@ -46,17 +48,26 @@ def process_once(database: Database, upload_dir: str, job_id: str | None = None)
             terminal = jobs.fail(database, work, "missing_or_corrupt_input", False) == "failed"
             return True
         try:
-            prepare = prepare_audio if jobs.is_audio(work.name) else prepare_document
-            prepared = prepare(work, source, uploads)
+            if kind == "youtube":
+                prepared = youtube.prepare_queued_youtube(database, work, source, uploads)
+            else:
+                prepare = prepare_audio if kind == "audio" else prepare_document
+                prepared = prepare(work, source, uploads)
         except InvalidDocument as error:
             terminal = jobs.fail(database, work, str(error), False) == "failed"
             return True
         except TranscriptionFailed:
             terminal = jobs.fail(database, work, "transcription_failed", True) == "failed"
             return True
+        except ServiceError as error:
+            code = error.code or "processing_failed"
+            terminal = jobs.fail(database, work, code, error.status >= 500) == "failed"
+            return True
         except Exception:
             log.warning("Source processing failed; retrying within job budget")
-            code = "audio_processing_failed" if jobs.is_audio(work.name) else "processing_failed"
+            code = {"audio": "audio_processing_failed", "youtube": "youtube_provider_unavailable"}.get(
+                kind, "processing_failed",
+            )
             terminal = jobs.fail(database, work, code, True) == "failed"
             return True
         # A failure during COMMIT can have an uncertain outcome. Do not delete
@@ -66,7 +77,7 @@ def process_once(database: Database, upload_dir: str, job_id: str | None = None)
         except Exception:
             log.warning("Publication outcome uncertain; retained candidates for reconciliation")
             return True
-        if not published:
+        if not published and kind != "youtube":
             discard_candidates(work, uploads)
         terminal = published
         return True

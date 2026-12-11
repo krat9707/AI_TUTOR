@@ -49,6 +49,14 @@ def deny_network(*args, **kwargs):
     raise AssertionError("Browser fixtures cannot make outbound connections")
 
 
+def fixture_transcript(video_id, personal_key):
+    if video_id == "fixtureYT02" and not personal_key:
+        raise RuntimeError("QUOTA_EXHAUSTED")
+    return {"content": [{"text": "An equation balances both sides.", "offset": 2400}]}, (
+        "user" if personal_key else "pool"
+    )
+
+
 def main():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     with ExitStack() as stack:
@@ -60,9 +68,7 @@ def main():
         stack.enter_context(patch("axiom.services.document_ingestion.ocr_pdf", return_value=None))
         stack.enter_context(patch("axiom.services.audio_ingestion.transcribe_audio",
                                   return_value="Sound waves travel through a medium."))
-        stack.enter_context(patch("axiom.services.youtube._fetch_yt_transcript", return_value=(
-            {"content": [{"text": "An equation balances both sides.", "offset": 2400}]}, "pool",
-        )))
+        stack.enter_context(patch("axiom.services.youtube._fetch_yt_transcript", side_effect=fixture_transcript))
         stack.enter_context(patch("axiom.services.youtube._fetch_title", return_value="Fixture lecture"))
         stack.enter_context(patch("axiom.ai.assistant.StudyAssistantHandler.summarize_content",
                                   return_value="## Main idea\n\nKeep both sides **equal**."))

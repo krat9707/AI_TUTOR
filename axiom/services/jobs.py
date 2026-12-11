@@ -26,6 +26,12 @@ _ERROR_MESSAGES = {
     "attempts_exhausted": "Source processing could not finish in the retry budget.",
     "transcription_failed": "Audio transcription failed. Check provider credentials or try again.",
     "audio_processing_failed": "Audio processing failed. Please retry.",
+    "QUOTA_EXHAUSTED": "The app's transcript quota is exhausted. Add your own Supadata key to retry.",
+    "USER_KEY_EXHAUSTED": "Your Supadata key has reached its quota.",
+    "USER_KEY_INVALID": "Supadata rejected your key. Update it to retry.",
+    "youtube_provider_unavailable": "The transcript provider is unavailable. Please retry.",
+    "youtube_empty_transcript": "This video returned an empty transcript.",
+    "youtube_indexing_failed": "Transcript indexing failed. Please retry.",
     "superseded": "The source was replaced or cleared.",
 }
 
@@ -58,8 +64,11 @@ def supersede(db: Session, study: StudySession) -> int:
     return generation
 
 
-def is_audio(name):
-    return Path(name).suffix.lower().lstrip(".") in AUDIO_TYPES
+def source_kind(name):
+    extension = Path(name).suffix.lower().lstrip(".")
+    if extension == "youtube":
+        return "youtube"
+    return "audio" if extension in AUDIO_TYPES else "document"
 
 
 def enqueue(db: Session, study: StudySession, job_id: str, name: str, digest: str, size: int, *, title="") -> IngestionJob:
@@ -192,7 +201,7 @@ def status_payload(job: IngestionJob) -> dict:
         error = _ERROR_MESSAGES.get(job.error_code, "Processing failed")
     return {"ok": job.status in ("queued", "running", "succeeded"), "job_id": job.id,
             "status": job.status, "attempts": job.attempts, "result": result,
-            "error_code": job.error_code, "error": error}
+            "error_code": job.error_code, "error": error, "source_kind": source_kind(job.input_name)}
 
 
 def read_status(db: Session, user_id: int, sid: str, job_id: str) -> dict:

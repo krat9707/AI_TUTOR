@@ -207,3 +207,27 @@ test('Audio and YouTube material reopen with the player, transcript, and saved s
   await expect(page.locator('#transcript-list')).toContainText('An equation balances both sides.');
   await expect(page.locator('#summary-content strong')).toHaveText('equal');
 });
+
+test('A quota-limited YouTube import resumes from History in the same session', async ({ page }) => {
+  await register(page);
+  await page.goto('/dashboard');
+  await page.locator('.source-btn[onclick*="modal-link"]').click();
+  await page.locator('#link-url').fill('https://youtu.be/fixtureYT02');
+  const receipt = page.waitForResponse(response => response.url().endsWith('/add_youtube'));
+  await page.locator('#modal-link .mbtn-go').click();
+  const queued = await receipt;
+  expect(queued.status()).toBe(202);
+  const sid = new URL(queued.url()).pathname.split('/')[3];
+  await expect(page).toHaveURL(new RegExp(`/session/${sid}$`));
+  await expect(page.getByRole('button', { name: 'Save key and retry' })).toBeVisible();
+
+  await page.goto('/history');
+  await page.getByRole('link', { name: /YouTube Video/ }).click();
+  await page.locator('form').getByLabel('Supadata API key').fill('browser-fixture-key');
+  const retry = page.waitForResponse(response => response.url().endsWith('/retry'));
+  await page.getByRole('button', { name: 'Save key and retry' }).click();
+  expect((await retry).status()).toBe(202);
+  await expect(page.locator('#transcript-list')).toContainText('An equation balances both sides.');
+  await expect(page).toHaveURL(new RegExp(`/session/${sid}$`));
+  expect((await (await page.request.get('/api/user/stats')).json()).total_sessions).toBe(1);
+});

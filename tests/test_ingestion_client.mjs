@@ -38,11 +38,13 @@ test('audio submit uses CSRF and async preference, then reads durable job result
   assert.match(calls[1].url, /\/ingestion\/job-fixture$/);
 });
 
-test('failed job returns a failure instead of pretending the upload succeeded', async () => {
-  const {context, calls} = client([[202, {job_id: 'job-fixture'}], [200, {status: 'failed', error: 'Invalid document'}]]);
+test('failed jobs preserve their error and recovery code', async () => {
+  const {context, calls} = client([[202, {job_id: 'job-fixture'}],
+    [200, {status: 'failed', error_code: 'QUOTA_EXHAUSTED', error: 'Transcript quota exhausted.'}]]);
   const result = await context.axiomSubmitUpload('sid-fixture', 'upload_doc', {});
   assert.equal(result.ok, false);
-  assert.equal(result.error, 'Invalid document');
+  assert.equal(result.error, 'Transcript quota exhausted.');
+  assert.equal(result.error_code, 'QUOTA_EXHAUSTED');
   assert.equal(calls.length, 2);
 });
 

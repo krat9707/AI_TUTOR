@@ -31,7 +31,7 @@ def read_data(db: Session, user_id: int, sid: str) -> dict:
     ingestion = None
     if job and job.generation == study.source_generation:
         ingestion = {"job_id": job.id, "status": job.status, "error_code": job.error_code,
-                     "source_kind": "audio" if jobs.is_audio(job.input_name) else "document"}
+                     "source_kind": jobs.source_kind(job.input_name)}
     return {
         "sid": study.sid,
         "topic": study.topic,

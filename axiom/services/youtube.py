@@ -6,11 +6,13 @@ import logging
 import math
 import os
 import re
+from dataclasses import dataclass
 from urllib.parse import parse_qs, urlsplit
 
 import requests
 
 from ..ai.retrieval import RAGHelper
+from ..models import StudySession, User
 from ..source_state import invalidate_source_artifacts
 from . import jobs
 from .document_ingestion import source_key
@@ -45,9 +47,14 @@ def _try_supadata_key(api_key, video_id):
         raise RuntimeError("TRANSCRIPT_PROVIDER_ERROR") from None
 
 
-def _fetch_yt_transcript(video_id, user):
-    if user and user.supadata_key:
-        res = _try_supadata_key(user.supadata_key, video_id)
+def _fetch_yt_transcript(video_id, personal_key):
+    if personal_key:
+        try:
+            res = _try_supadata_key(personal_key, video_id)
+        except RuntimeError as error:
+            if str(error) == "INVALID_KEY":
+                raise RuntimeError("USER_KEY_INVALID") from None
+            raise
         if res is not None:
             return res, "user"
         raise RuntimeError("USER_KEY_EXHAUSTED")
@@ -66,7 +73,7 @@ def _fetch_yt_transcript(video_id, user):
     raise RuntimeError("QUOTA_EXHAUSTED")
 
 
-def _video_id(url):
+def video_id_from_url(url):
     if not isinstance(url, str) or len(url) > 2048:
         return None
     try:
@@ -92,23 +99,47 @@ def _video_id(url):
         return None
 
 
-def add_source(db, user, study, uploads, data):
-    video_id = _video_id(data.get("url")) if isinstance(data, dict) else None
-    if not video_id:
-        raise ServiceError("Enter a valid YouTube video URL")
+@dataclass(frozen=True)
+class PreparedYouTube:
+    video_id: str
+    url: str
+    title: str
+    transcript: str
+    transcript_json: str
+    key: str
+    key_source: str
+    chunks: int
+
+    def publish(self, study):
+        if study.embed_key != self.key or study.content_type != "youtube":
+            invalidate_source_artifacts(study)
+        study.pdf_filename = ""
+        study.figures_filename = ""
+        study.raw_text = self.transcript
+        study.transcript_json = self.transcript_json
+        study.youtube_url = self.url
+        study.youtube_id = self.video_id
+        study.video_title = self.title
+        study.content_type = "youtube"
+        study.embed_key = self.key
+
+    def result(self):
+        return {"ok": True, "video_id": self.video_id, "key_source": self.key_source,
+                "transcript_length": len(self.transcript), "chunks": self.chunks}
+
+
+def prepare_youtube(video_id, personal_key, owner_identity, old_title, uploads):
     canonical = f"https://www.youtube.com/watch?v={video_id}"
-    owner_identity = user.uid or study.sid
-    session_id = study.id
-    old_title = study.video_title if study.youtube_id == video_id else ""
-    generation = jobs.supersede(db, study)
-    db.commit()
     try:
-        payload, key_source = _fetch_yt_transcript(video_id, user)
+        payload, key_source = _fetch_yt_transcript(video_id, personal_key)
     except RuntimeError as error:
         code = str(error)
         if code in {"QUOTA_EXHAUSTED", "USER_KEY_EXHAUSTED"}:
             raise ServiceError("Transcript quota exhausted.", 429, code=code) from None
-        raise ServiceError("Transcript provider unavailable. Please retry.", 422) from None
+        if code == "USER_KEY_INVALID":
+            raise ServiceError("Supadata rejected your key.", 403, code=code) from None
+        raise ServiceError("Transcript provider unavailable. Please retry.", 502,
+                           code="youtube_provider_unavailable") from None
 
     content = payload.get("content") if isinstance(payload, dict) else payload
     if isinstance(content, str):
@@ -126,30 +157,35 @@ def add_source(db, user, study, uploads, data):
                 chunks.append({"text": value, "start": start})
     transcript = " ".join(item["text"] for item in chunks).strip()
     if not transcript:
-        raise ServiceError("Transcript content was empty", 422)
+        raise ServiceError("Transcript content was empty", 422, code="youtube_empty_transcript")
     key = source_key(owner_identity, "youtube:" + hashlib.sha256((video_id + "\0" + transcript).encode()).hexdigest())
     index = RAGHelper(cache_dir=uploads)
     try:
         index.load_from_cache_or_raw(transcript, source_key=key)
     except Exception:
-        raise ServiceError("Transcript indexing failed. Please retry.", 502) from None
+        raise ServiceError("Transcript indexing failed. Please retry.", 502, code="youtube_indexing_failed") from None
     title = old_title or _fetch_title(canonical)
+    return PreparedYouTube(video_id, canonical, title, transcript, json.dumps(chunks), key, key_source, index.count())
 
-    current = jobs.lock_generation(db, session_id, generation)
-    if current.embed_key != key or current.content_type != "youtube":
-        invalidate_source_artifacts(current)
-    current.pdf_filename = ""
-    current.figures_filename = ""
-    current.raw_text = transcript
-    current.transcript_json = json.dumps(chunks)
-    current.youtube_url = canonical
-    current.youtube_id = video_id
-    current.video_title = title
-    current.content_type = "youtube"
-    current.embed_key = key
-    db.commit()
-    return {"ok": True, "video_id": video_id, "key_source": key_source,
-            "transcript_length": len(transcript), "chunks": index.count()}
+
+def prepare_queued_youtube(database, work, source, uploads):
+    if work.size != 11:
+        raise ServiceError("Invalid staged video", code="missing_or_corrupt_input")
+    try:
+        video_id = source.read_text(encoding="ascii")
+    except (OSError, UnicodeError):
+        raise ServiceError("Invalid staged video", code="missing_or_corrupt_input") from None
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id) or work.name != f"{video_id}.youtube":
+        raise ServiceError("Invalid staged video", code="missing_or_corrupt_input")
+
+    with database.session() as db:
+        study = db.get(StudySession, work.session_id)
+        owner = db.get(User, work.user_id)
+        if not study or not owner or study.user_id != owner.id or study.source_generation != work.generation:
+            raise ServiceError("Source was replaced or cleared while processing", 409, code="superseded")
+        personal_key = owner.supadata_key
+        old_title = study.video_title if study.youtube_id == video_id else ""
+    return prepare_youtube(video_id, personal_key, work.owner_identity, old_title, uploads)
 
 
 def chapters(ctx, data):

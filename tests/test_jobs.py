@@ -204,7 +204,7 @@ class IngestionTests(unittest.TestCase):
             self.assertEqual((study.content_type, study.raw_text, study.topic),
                              ("audio", "Synthetic audio transcript", "Audio"))
 
-    def test_youtube_replacement_and_host_validation(self):
+    def test_queued_youtube_survives_restart_and_supersedes_pending_document(self):
         from unittest.mock import Mock
         pending = self.enqueue(b"Pending doc")
         with patch("axiom.services.youtube._fetch_yt_transcript") as provider:
@@ -212,11 +212,29 @@ class IngestionTests(unittest.TestCase):
                                        json={"url": "https://example.test/watch?v=dQw4w9WgXcQ"})
             self.assertEqual(invalid.status_code, 400)
             provider.assert_not_called()
-            provider.return_value = ({"content": [{"text": "Synthetic transcript", "offset": 1500}]}, "pool")
+            provider.side_effect = [
+                RuntimeError("TRANSCRIPT_NETWORK_ERROR"),
+                ({"content": [{"text": "Synthetic transcript", "offset": 1500}]}, "pool"),
+            ]
             with patch("axiom.services.youtube.requests.get", return_value=Mock(status_code=200, json=lambda: {"title": "Fixture"})):
                 response = self.client.post(f"/api/session/{self.sid}/add_youtube", headers=self.headers,
                                             json={"url": "https://youtu.be/dQw4w9WgXcQ"})
-        self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.status_code, 202, response.text)
+                job_id = response.json()["job_id"]
+                provider.assert_not_called()
+                spool = LocalSourceSpool(self.uploads)
+                self.assertEqual(spool.path(job_id).read_bytes(), b"dQw4w9WgXcQ")
+                restarted = make_app(self, self.config)
+                self.assertTrue(process_once(restarted.state.database, str(self.uploads), job_id))
+                retry = self.status(job_id).json()
+                self.assertEqual((retry["status"], retry["error_code"], retry["attempts"]),
+                                 ("queued", "youtube_provider_unavailable", 1))
+                with restarted.state.database.transaction() as db:
+                    db.get(IngestionJob, job_id).available_at = utc_now() - timedelta(seconds=1)
+                self.assertTrue(process_once(self.worker, str(self.uploads), job_id))
+                finished = self.status(job_id).json()
+                self.assertEqual((finished["status"], finished["attempts"]), ("succeeded", 2))
+                self.assertFalse(spool.path(job_id).exists())
         self.assertEqual(self.status(pending).json()["status"], "cancelled")
         with self.worker.session() as session:
             study = session.scalar(select(StudySession).where(StudySession.sid == self.sid))
@@ -228,3 +246,25 @@ class IngestionTests(unittest.TestCase):
         self.assertTrue(self.client.delete(f"/api/session/{self.sid}/delete", headers=self.headers).json()["ok"])
         self.assertFalse(jobs.complete(self.worker, work, lambda study: self.fail("Deleted source published"), "{}"))
         self.assertEqual(self.status(job_id).status_code, 404)
+
+    def test_youtube_result_cannot_overwrite_a_source_replaced_during_fetch(self):
+        def fetch(_video_id, _personal_key):
+            with self.worker.transaction() as db:
+                study = db.scalar(select(StudySession).where(StudySession.sid == self.sid))
+                jobs.supersede(db, study)
+                study.raw_text = "New source"
+            return {"content": "Outdated transcript"}, "pool"
+
+        with (
+            patch("axiom.services.youtube._fetch_yt_transcript", side_effect=fetch),
+            patch("axiom.services.youtube._fetch_title", return_value="Outdated video"),
+        ):
+            response = self.client.post(f"/api/session/{self.sid}/add_youtube", headers=self.headers,
+                                        json={"url": "https://youtu.be/dQw4w9WgXcQ"})
+            self.assertEqual(response.status_code, 202)
+            job_id = response.json()["job_id"]
+            self.assertTrue(process_once(self.worker, str(self.uploads), job_id))
+        self.assertEqual(self.status(job_id).json()["status"], "cancelled")
+        with self.worker.session() as db:
+            study = db.scalar(select(StudySession).where(StudySession.sid == self.sid))
+            self.assertEqual((study.content_type, study.raw_text, study.youtube_id), ("text", "New source", ""))

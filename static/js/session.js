@@ -57,32 +57,6 @@ function entrance() {
 
   // Tab slider initial position
   setTimeout(updateSlider, 50);
-
-  // Check for Supadata pool quota toast
-  if (sessionStorage.getItem('pool_quota')) {
-    sessionStorage.removeItem('pool_quota');
-    const url = sessionStorage.getItem('pool_quota_url') || '';
-    sessionStorage.removeItem('pool_quota_url');
-    setTimeout(() => {
-      const el = document.getElementById('toast');
-      if (el) {
-        el.textContent = "Using app's quota. ";
-        const link = document.createElement('button');
-        link.type = 'button';
-        link.textContent = 'Add your own key?';
-        link.style.cssText = 'background:none;border:0;text-decoration:underline;color:#93c5fd;cursor:pointer;margin-left:6px';
-        link.addEventListener('click', () => showSupadataModal('To ensure uninterrupted service, please add your own API key.', url));
-        el.appendChild(link);
-        el.classList.add('on');
-        clearTimeout(_toastT);
-        _toastT = setTimeout(() => {
-          el.classList.remove('on');
-          setTimeout(() => { if (!el.classList.contains('on')) el.textContent = ''; }, 300);
-        }, 8000);
-        
-      }
-    }, 1000); // Wait 1s after entrance for better visibility
-  }
 }
 
 // ── Tab system ────────────────────────────────────────────────────────────────
@@ -933,11 +907,7 @@ document.addEventListener('keydown', e => {
 });
 
 // ── Supadata Quota Modal ──────────────────────────────────────────────────────
-let _supadataRetryUrl = '';
-
-window.showSupadataModal = function(msg, retryUrl) {
-  _supadataRetryUrl = retryUrl || '';
-  document.getElementById('supadata-popup-msg').textContent = msg || 'To continue loading transcripts, please provide your Supadata API key.';
+window.showSupadataModal = function() {
   const bg = document.getElementById('supadata-modal');
   bg.classList.add('open');
   gsap.fromTo(bg, { opacity:0 }, { opacity:1, duration:.22, ease:'power2.out' });
@@ -973,7 +943,8 @@ window.saveSupadataKey = async function() {
     });
     const data = await res.json();
     if (data.ok) {
-      toast('API key saved!');
+      document.getElementById('supadata-api-key').value = '';
+      toast('API key saved.');
       closeSupadataModal();
     } else {
       toast(data.error || 'Failed to save API key.');

@@ -70,7 +70,9 @@ async function axiomWaitForIngestion(sid, jobId, onStatus) {
       if (response.ok) {
         onStatus?.(data.status);
         if (data.status === 'succeeded') return data.result || {ok: false, error: 'Processing result unavailable.'};
-        if (['failed', 'cancelled'].includes(data.status)) return {ok: false, error: data.error || 'Processing failed.'};
+        if (['failed', 'cancelled'].includes(data.status)) {
+          return {ok: false, status: data.status, error_code: data.error_code, error: data.error || 'Processing failed.'};
+        }
       }
     } catch (_) { /* A transient network error does not cancel the durable job. */ }
     await new Promise(resolve => setTimeout(resolve, delay));

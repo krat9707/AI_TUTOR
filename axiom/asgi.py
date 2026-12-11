@@ -385,8 +385,15 @@ def create_asgi_app(config=None):
     @app.post("/api/session/{sid}/add_youtube")
     async def add_youtube(request: Request, sid: str):
         def submit(db, user, body):
-            return youtube.add_source(db, user, sessions.get_owned(db, user.id, sid), uploads, read_json(body))
-        return await session_endpoint(request, submit, body_loader=_json_body, limiter=media_limiter)
+            study = sessions.get_owned(db, user.id, sid)
+            return source_uploads.submit_youtube(database, db, study, uploads, read_json(body))
+        return await session_endpoint(request, submit, body_loader=_json_body)
+
+    @app.post("/api/session/{sid}/ingestion/{job_id}/retry")
+    async def retry_youtube(request: Request, sid: str, job_id: str):
+        return await session_endpoint(request, lambda db, user: source_uploads.retry_youtube(
+            database, db, user.id, sid, job_id, uploads,
+        ))
 
     @app.api_route("/api/session/{sid}/transcript", methods=["GET", "HEAD"])
     async def transcript(request: Request, sid: str):

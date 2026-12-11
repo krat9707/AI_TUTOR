@@ -226,8 +226,9 @@ class ASGITests(unittest.IsolatedAsyncioTestCase):
     async def test_native_youtube_import_preserves_timestamps_chapters_and_quota_errors(self):
         with self.database.transaction() as db:
             owner = User(username="owner", email="owner@example.test", password="fixture-hash")
+            other = User(username="other", email="other@example.test", password="fixture-hash")
             study = StudySession(user=owner, content_type="youtube")
-            db.add(study)
+            db.add_all([study, other])
         headers = self.credentials(owner)
         path = f"/api/session/{study.sid}"
         body = {"url": "https://youtu.be/dQw4w9WgXcQ"}
@@ -244,11 +245,29 @@ class ASGITests(unittest.IsolatedAsyncioTestCase):
             provider.assert_not_called()
             provider.side_effect = RuntimeError("QUOTA_EXHAUSTED")
             limited = await self.client.post(f"{path}/add_youtube", headers=headers, json=body)
-            self.assertEqual((limited.status_code, limited.json()["error_code"]), (429, "QUOTA_EXHAUSTED"))
+            self.assertEqual(limited.status_code, 202)
+            provider.assert_not_called()
+            job_id = limited.json()["job_id"]
+            self.assertTrue(process_once(self.database, self.config["UPLOAD_FOLDER"], job_id))
+            status_url = limited.headers["Location"]
+            failed = (await self.client.get(status_url, headers=headers)).json()
+            self.assertEqual((failed["status"], failed["error_code"], failed["attempts"]),
+                             ("failed", "QUOTA_EXHAUSTED", 1))
+            denied = await self.client.post(f"{status_url}/retry", headers=self.credentials(other))
+            self.assertEqual(denied.status_code, 404)
+            key_saved = await self.client.post("/api/user/supadata_key", headers=headers, json={"key": "fixture-key"})
+            self.assertEqual(key_saved.status_code, 200)
+
             provider.side_effect = None
-            provider.return_value = {"content": [{"text": "An equation balances both sides.", "offset": 2400}]}, "pool"
-            added = await self.client.post(f"{path}/add_youtube", headers=headers, json=body)
-            self.assertEqual((added.status_code, added.json()["key_source"]), (200, "pool"))
+            provider.return_value = {"content": [{"text": "An equation balances both sides.", "offset": 2400}]}, "user"
+            retry = await self.client.post(f"{status_url}/retry", headers=headers)
+            self.assertEqual(retry.status_code, 202)
+            stale_retry = await self.client.post(f"{status_url}/retry", headers=headers)
+            self.assertEqual(stale_retry.status_code, 409)
+            self.assertTrue(process_once(self.database, self.config["UPLOAD_FOLDER"], retry.json()["job_id"]))
+            provider.assert_called_with("dQw4w9WgXcQ", "fixture-key")
+            finished = (await self.client.get(retry.headers["Location"], headers=headers)).json()
+            self.assertEqual((finished["status"], finished["result"]["key_source"]), ("succeeded", "user"))
             generate.return_value = '[{"title": "Equations", "summary": "Keep both sides equal", "start": 2.4}]'
             generated = await self.client.post(f"{path}/yt_chapters", headers=headers)
             self.assertFalse(generated.json()["cached"])
