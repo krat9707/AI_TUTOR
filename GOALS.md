@@ -15,6 +15,13 @@ Ship an industry-grade AI tutor with a documented architecture, tested learner w
 - **Infrastructure and integrations.** PDF, text, audio, and YouTube use durable source jobs. Staged inputs, PDF/audio playback files, and OCR figures can use private S3-compatible storage across replicas. Rehearse production bucket cutover and restore, then improve provider failover, distributed quota handling, recovery, and monitoring. Prove that these paths hold as concurrency and data volume grow.
 - **Learner experience.** Dashboard runs on React by default. Build the Vite assets before starting FastAPI. The React History preview is available behind `AXIOM_REACT_HISTORY=1`. History opens all six modes, supports keyboard and mobile navigation, and can delete an individual space with confirmation. Carry the React and TypeScript foundation into the public and account screens and the remaining study workspaces. Preserve accessible keyboard, touch, and reduced-motion support. Improve tutoring quality, feedback, grounding, and practice as opportunities are validated. Cover both fresh and reopened sessions.
 
+## Frontend design direction
+
+- Research each workflow before implementing its screen. Check hierarchy, density, and common actions with real content, empty states, and long titles. Keep study materials and active controls in view. [Apple Design Awards](https://developer.apple.com/videos/play/wwdc2019/802/) · [Linear redesign](https://linear.app/now/how-we-redesigned-the-linear-ui) · [Cognitive load](https://www.nngroup.com/articles/minimize-cognitive-load/)
+- Dashboard uses warm neutrals, Manrope controls, Instrument Serif display type, and landscape artwork. Reserve illustration for orientation and browsing. Use quieter surfaces for reading and practice. Keep a compact list available for scanning.
+- Reuse the EasyUI adaptations in `frontend/src/components/Controls.tsx`, Motion, and Radix menus. Give immediate feedback on press, support cancellation and keyboard input, and respect reduced motion. Use a short reveal for display text and preserve stable reading text. Evaluate lens effects for detailed figures and diagrams. [EasyUI](https://easyui.site/) · [Motion gestures](https://motion.dev/docs/react-gestures) · [Pointer cancellation](https://www.w3.org/WAI/WCAG22/Understanding/pointer-cancellation.html)
+- Review desktop and phone layouts in both themes. Check touch targets, keyboard focus after dismissal, repeated actions during pending requests, and interruption during transitions.
+
 ## Release gates
 
 - Exercise the six workflows in a browser and verify that migrated accounts and saved work reopen correctly.

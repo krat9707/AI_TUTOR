@@ -1,8 +1,11 @@
 import 'vite/modulepreload-polyfill';
-import '@fontsource-variable/dm-sans/index.css';
+import '@fontsource-variable/manrope';
 import '@fontsource/instrument-serif/latin-400.css';
 import '@fontsource/instrument-serif/latin-400-italic.css';
-import { ArrowRight, ArrowUp, ChevronDown, Clock3, Ellipsis, Home, LogOut, Moon, Sun, User, Trash2 } from 'lucide-react';
+import { ArrowRight, ArrowUp, ChevronDown, Clock3, Ellipsis, LayoutDashboard, LogOut, CalendarDays, Sparkles, LoaderCircle, Moon, Sun, User, Trash2 } from 'lucide-react';
+import * as Menu from '@radix-ui/react-dropdown-menu';
+import { AnimatePresence, MotionConfig, motion, useReducedMotion } from 'motion/react';
+import { PressButton, Reveal, ViewSwitcher } from '../components/Controls';
 import { createRoot } from 'react-dom/client';
 import { useEffect, useRef, useState } from 'react';
 import { mutate } from '../api/client';
@@ -18,33 +21,23 @@ type Data = {
   model: string;
 };
 
-function Waves() {
-  const canvas = useRef<HTMLCanvasElement>(null);
-  useEffect(() => {
-    const element = canvas.current!;
-    const ctx = element.getContext('2d')!;
-    const observer = new ResizeObserver(() => {
-      const { clientWidth: w, clientHeight: h } = element;
-      const scale = Math.min(devicePixelRatio, 2);
-      element.width = w * scale;
-      element.height = h * scale;
-      ctx.scale(scale, scale);
-      ctx.strokeStyle = '#527afa';
-      ctx.lineWidth = 0.85;
-      for (let i = 0; i < 72; i++) {
-        const offset = i / 72;
-        ctx.globalAlpha = 0.44 - offset * .31;
-        ctx.beginPath();
-        ctx.moveTo(0, h * (.26 + offset * .6));
-        ctx.bezierCurveTo(.16*w, h*(-.04 + offset), .15*w, h*(1.12 - offset*.53), .46*w, h*.56);
-        ctx.bezierCurveTo(.79*w, h*(.19 + offset), .82*w, h*(.08 + offset*.4), w, h*(.52 - offset*.34));
-        ctx.stroke();
-      }
-    });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
-  return <canvas ref={canvas} aria-hidden="true" />;
+const prompts = [
+  'Explain how ocean tides work',
+  'Quiz me on world history',
+  'Help me plan a week of revision',
+];
+
+function Welcome({ name }: { name: string }) {
+  const today = new Date();
+  const hour = today.getHours();
+  const period = hour < 12 ? 'morning' : hour < 18 ? 'afternoon' : 'evening';
+  const first = name.trim().split(/\s+/)[0];
+  return <div className={first.length > 6 ? "welcome long" : "welcome"}>
+    <div className="date"><CalendarDays />{today.toLocaleDateString('en-US', {
+      weekday: 'long', month: 'long', day: 'numeric',
+    })}</div>
+    <h1><Reveal>Good {period}{first.length <= 10 && <>, <em>{first}</em></>}.</Reveal></h1>
+  </div>;
 }
 
 function Dashboard({ user, spaces, models, model }: Data) {
@@ -59,18 +52,13 @@ function Dashboard({ user, spaces, models, model }: Data) {
   const [deleting, setDeleting] = useState<Space>();
   const recentHeading = useRef<HTMLHeadingElement>(null);
 
+  const [list, setList] = useState(() => localStorage.spaceLayout === 'list');
+  const composer = useRef<HTMLTextAreaElement>(null);
+  const reduced = useReducedMotion();
   useEffect(() => {
-    const close = () => setMenu('');
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') close(); };
     const restore = (event: PageTransitionEvent) => { if (event.persisted) location.reload(); };
-    window.addEventListener('click', close);
-    window.addEventListener('keydown', escape);
     window.addEventListener('pageshow', restore);
-    return () => {
-      window.removeEventListener('click', close);
-      window.removeEventListener('keydown', escape);
-      window.removeEventListener('pageshow', restore);
-    };
+    return () => window.removeEventListener('pageshow', restore);
   }, []);
 
   async function perform(action: () => Promise<void>) {
@@ -112,32 +100,37 @@ function Dashboard({ user, spaces, models, model }: Data) {
   }}>
     <header className="bar">
       <a className="brand" href="/"><i aria-hidden="true" />Axiom</a>
-      <nav><a href="/dashboard" aria-current="page"><Home />Dashboard</a><a href="/history"><Clock3 />History</a></nav>
+      <nav><a href="/dashboard" aria-current="page"><LayoutDashboard />Dashboard</a><a href="/history"><Clock3 />History</a></nav>
       <div className="account">
-        <button aria-label={dark ? 'Light theme' : 'Dark theme'} onClick={() => {
+        <PressButton aria-label={dark ? 'Light theme' : 'Dark theme'} onClick={() => {
           localStorage.theme = dark ? 'light' : 'dark';
           setDark(!dark);
-        }}>{dark ? <Sun /> : <Moon />}</button>
-        <button className="avatar" aria-label="Account" aria-expanded={menu === 'user'} onClick={event => {
-          event.stopPropagation();
-          setMenu(menu === 'user' ? '' : 'user');
-        }}>{[...user.name][0].toUpperCase()}</button>
-        {menu === 'user' && <div className="popup">
-          <strong>{user.name}</strong><small>{user.email}</small>
-          <a href="/profile"><User /> Profile</a>
-          <button disabled={busy} onClick={() => perform(async () => {
-            if (!(await mutate('/api/auth/logout', 'POST')).ok) throw new Error('Sign out failed.');
-            location.assign('/');
-          })}><LogOut /> Sign out</button>
-        </div>}
+        }}>
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.span key={String(dark)} initial={{ opacity: 0, rotate: -35 }} animate={{ opacity: 1, rotate: 0 }}
+              exit={{ opacity: 0, rotate: 35 }} transition={{ duration: reduced ? 0 : .12 }}>
+              {dark ? <Sun /> : <Moon />}
+            </motion.span>
+          </AnimatePresence>
+        </PressButton>
+        <Menu.Root>
+          <Menu.Trigger className="avatar" aria-label="Account">{[...user.name][0].toUpperCase()}</Menu.Trigger>
+          <Menu.Content className="popup" align="end" sideOffset={8}>
+            <Menu.Label><strong>{user.name}</strong><small>{user.email}</small></Menu.Label>
+            <Menu.Item asChild><a href="/profile"><User />Profile</a></Menu.Item>
+            <Menu.Item disabled={busy} onSelect={() => perform(async () => {
+              if (!(await mutate('/api/auth/logout', 'POST')).ok) throw new Error('Sign out failed.');
+              location.assign('/');
+            })}><LogOut />Sign out</Menu.Item>
+          </Menu.Content>
+        </Menu.Root>
       </div>
     </header>
     <main>
       <section className="hero">
-        <Waves />
-        <h1>What are you <em>studying?</em></h1>
+        <Welcome name={user.name} />
         <form className="composer" onSubmit={event => { event.preventDefault(); startChat(); }}>
-          <textarea aria-label="Ask Axiom" placeholder="Ask Axiom anything…" rows={2} value={message}
+          <textarea ref={composer} aria-label="Ask Axiom" placeholder="What would you like to learn today?" rows={2} value={message}
             disabled={busy} onChange={e => setMessage(e.target.value)} onKeyDown={e => {
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
@@ -146,50 +139,75 @@ function Dashboard({ user, spaces, models, model }: Data) {
             }} />
           <footer>
             <label className="model">
-              <span>{models.find(m => m.id === activeModel)?.label}</span><ChevronDown />
+              <Sparkles /><span>{models.find(m => m.id === activeModel)?.label}</span><ChevronDown />
               <select aria-label="Tutor model" disabled={busy} value={activeModel} onChange={e => selectModel(e.target.value)}>
                 {models.map(m => <option value={m.id} key={m.id} disabled={!m.available}>{m.label}{m.available ? '' : ' (unavailable)'}</option>)}
               </select>
             </label>
-            <button aria-label="Start chat" className="primary send" disabled={!message.trim() || busy}><ArrowUp /></button>
+            <PressButton type="submit" aria-label="Start chat" className="primary send" disabled={!message.trim() || busy}>{busy ? <LoaderCircle className="spin" /> : <ArrowUp />}</PressButton>
           </footer>
         </form>
         {error && <p role="alert">{error}</p>}
         <div className="sources">
           {(Object.keys(sources) as Source[]).map(source => {
             const { Icon, label } = sources[source];
-            return <button key={source} disabled={busy} className={source} onClick={() => setSelection({source})}>
-              <Icon />{label}
-            </button>;
+            return <PressButton key={source} aria-label={label} disabled={busy} className={source} onClick={() => setSelection({source})}>
+              <Icon />{source === 'topic' ? <span><span className="verb">Study a </span>topic</span> : label}
+            </PressButton>;
           })}
         </div>
       </section>
       <section className="recent">
-        <header><h2 tabIndex={-1} ref={recentHeading}>Recent spaces</h2><a href="/history">View all <ArrowRight /></a></header>
-        {!recent.length && <p>Your study spaces will appear here.</p>}
-        {recent.map(space => {
-          const { Icon, label } = spaceTypes[space.type];
-          const path = '/session/' + encodeURIComponent(space.id);
-          return <article key={space.id} onContextMenu={event => { event.preventDefault(); setMenu(space.id); }}>
-            <a href={path}>
-              <span className={'kind ' + space.type}>
-                <Icon />
-                {/^[\w-]{11}$/.test(space.videoId) && <img loading="lazy" alt="" referrerPolicy="no-referrer"
-                  src={'https://i.ytimg.com/vi/' + space.videoId + '/mqdefault.jpg'} onError={e => e.currentTarget.hidden = true} />}
-              </span>
-              <div><strong>{space.title}</strong><small>{label} · {space.excerpt || space.category || space.messageCount + (space.messageCount === 1 ? ' message' : ' messages')}</small></div>
-              <time>{space.date}</time>
-            </a>
-            <button aria-label={'Actions for ' + space.title} aria-expanded={menu === space.id} onClick={event => {
-              event.stopPropagation();
-              setMenu(menu === space.id ? '' : space.id);
-            }}><Ellipsis /></button>
-            {menu === space.id && <div className="popup">
-              <a href={path}><ArrowRight />Open space</a>
-              <button onClick={() => setDeleting(space)}><Trash2 />Delete</button>
-            </div>}
-          </article>;
-        })}
+        <header>
+          <h2 tabIndex={-1} ref={recentHeading}>{recent.length ? 'Recent spaces' : 'Try a question'}</h2>
+          {!!recent.length && <>
+            <ViewSwitcher list={list} change={value => {
+              localStorage.spaceLayout = value ? 'list' : 'grid';
+              setList(value);
+            }} />
+            <a href="/history">View all <ArrowRight /></a>
+          </>}
+        </header>
+        <div className={list && recent.length ? 'collection list' : 'collection'}>
+          {!recent.length && prompts.map(prompt =>
+            <PressButton className="prompt" key={prompt} disabled={busy} onClick={() => {
+              setMessage(prompt);
+              composer.current?.focus();
+            }}>
+              <span className="cover" /><strong>{prompt}</strong><ArrowUp />
+            </PressButton>
+          )}
+          <AnimatePresence initial={false}>
+            {recent.map(space => {
+              const { Icon, label } = spaceTypes[space.type];
+              const path = '/session/' + encodeURIComponent(space.id);
+              return <motion.article key={space.id} layout={reduced ? false : 'position'}
+                exit={{ opacity: 0, scale: .96 }} transition={{ duration: reduced ? 0 : .2 }}
+                onContextMenu={event => { event.preventDefault(); setMenu(space.id); }}>
+                <a href={path}>
+                  <span className="cover">
+                    {/^[\w-]{11}$/.test(space.videoId) && <img loading="lazy" alt="" referrerPolicy="no-referrer"
+                      src={'https://i.ytimg.com/vi/' + space.videoId + '/mqdefault.jpg'} onError={e => e.currentTarget.hidden = true} />}
+                  </span>
+                  <div className="details">
+                    <strong>{space.title}</strong>
+                    <small><Icon />{label}<span>·</span><time>{space.date}</time></small>
+                    {list && space.excerpt && <p>{space.excerpt}</p>}
+                  </div>
+                </a>
+                <Menu.Root open={menu === space.id} onOpenChange={open => setMenu(open ? space.id : '')}>
+                  <Menu.Trigger aria-label={'Actions for ' + space.title}><Ellipsis /></Menu.Trigger>
+                  <Menu.Content className="popup" align="end" sideOffset={4} onCloseAutoFocus={e => {
+                    if (deleting) e.preventDefault();
+                  }}>
+                    <Menu.Item asChild><a href={path}><ArrowRight />Open space</a></Menu.Item>
+                    <Menu.Item onSelect={() => setDeleting(space)}><Trash2 />Delete</Menu.Item>
+                  </Menu.Content>
+                </Menu.Root>
+              </motion.article>;
+            })}
+          </AnimatePresence>
+        </div>
       </section>
     </main>
     {selection && <CreateSpace selection={selection} close={() => setSelection(undefined)} />}
@@ -202,4 +220,4 @@ function Dashboard({ user, spaces, models, model }: Data) {
 }
 
 const data: Data = JSON.parse(document.getElementById('dashboard-data')!.textContent!);
-createRoot(document.getElementById('dashboard')!).render(<Dashboard {...data} />);
+createRoot(document.getElementById('dashboard')!).render(<MotionConfig reducedMotion="user"><Dashboard {...data} /></MotionConfig>);

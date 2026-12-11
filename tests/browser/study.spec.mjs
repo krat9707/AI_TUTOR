@@ -344,10 +344,22 @@ test('Dashboard creates a topic, reopens it and deletes it with confirmation', a
   });
   await page.goto('/dashboard');
   await expect(page.getByRole('link', { name: /Wave theory/ })).toHaveAttribute('href', path);
-  await page.getByRole('button', { name: 'Actions for Wave theory' }).click();
-  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await page.getByRole('button', { name: 'List view' }).click();
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'List view' })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: 'Grid view' }).click();
+  const actions = page.getByRole('button', { name: 'Actions for Wave theory' });
+  await actions.press('Enter');
+  await expect(page.getByRole('menuitem', { name: 'Open space' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(actions).toBeFocused();
+  await actions.click();
+  await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
   await page.getByRole('button', { name: 'Delete space' }).click();
-  await expect(page.getByText('Your study spaces will appear here.')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Try a question' })).toBeVisible();
+  await page.getByRole('button', { name: 'Explain how ocean tides work' }).click();
+  await expect(page.getByLabel('Ask Axiom')).toHaveValue('Explain how ocean tides work');
+  await expect(page.getByLabel('Ask Axiom')).toBeFocused();
   expect((await page.request.get(path)).status()).toBe(404);
 });
 
