@@ -1658,14 +1658,14 @@ cli = ["click (>=5.0)"]
 
 [[package]]
 name = "python-multipart"
-version = "0.0.22"
+version = "0.0.34"
 description = "A streaming multipart parser for Python"
 optional = false
-python-versions = ">=3.10"
+python-versions = ">=3.11"
 groups = ["main"]
 files = [
-    {file = "python_multipart-0.0.22-py3-none-any.whl", hash = "sha256:2b2cd894c83d21bf49d702499531c7bafd057d730c201782048f7945d82de155"},
-    {file = "python_multipart-0.0.22.tar.gz", hash = "sha256:7340bef99a7e0032613f56dc36027b959fd3b30a787ed62d310e951f7c3a3a58"},
+    {file = "python_multipart-0.0.34-py3-none-any.whl", hash = "sha256:ebacd224bd686eee2f9aa1066a657affe07435a185834e05e5235e2e59173e91"},
+    {file = "python_multipart-0.0.34.tar.gz", hash = "sha256:b998ae90ca6e1e363261ce2e0e230281b8af53867b757970abd69ee9edcd843a"},
 ]
 
 [[package]]
@@ -2087,10 +2087,10 @@ markupsafe = ">=2.1.1"
 watchdog = ["watchdog (>=2.3)"]
 
 [extras]
-asgi = ["a2wsgi", "fastapi", "uvicorn"]
+asgi = ["a2wsgi", "fastapi", "python-multipart", "uvicorn"]
 postgres = ["psycopg"]
 
 [metadata]
 lock-version = "2.1"
 python-versions = "^3.11"
-content-hash = "54cde5874e637b27408eae22eb72ca0c4528d2b685d3f8b90247a9e63911ccac"
+content-hash = "22a60c5f99f084fbe7cbc49615a079fb2a4de5207f5f7ee27344fb4484c1fcfb"

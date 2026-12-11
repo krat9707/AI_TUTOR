@@ -1,13 +1,15 @@
 """Native ASGI routes with a Flask compatibility mount for the remaining routes."""
 
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from io import RawIOBase
 
 from a2wsgi import WSGIMiddleware
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
-from werkzeug.exceptions import RequestEntityTooLarge
+from starlette.datastructures import UploadFile
+from starlette.formparsers import MultiPartException, MultiPartParser
+from werkzeug.exceptions import BadRequest, HTTPException, RequestEntityTooLarge, UnsupportedMediaType
 from werkzeug.http import parse_options_header
 from werkzeug.sansio.utils import get_host
 
@@ -15,7 +17,7 @@ from . import create_app
 from .health import database_ready
 from .schemas import NotesRequest, SessionCreateRequest
 from .security import csrf_rejection, security_headers
-from .services import accounts, jobs, sessions
+from .services import accounts, documents, jobs, sessions
 from .services.errors import ServiceError
 from .web_input import validate_payload
 
@@ -51,23 +53,53 @@ def create_asgi_app(config=None):
     return asgi_from_flask(create_app(config))
 
 
+async def _limited_body(request: Request, limit):
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if limit is not None and size > limit:
+            raise RequestEntityTooLarge()
+        yield chunk
+
+
+@asynccontextmanager
 async def _json_body(request: Request, limit):
     media_type, _ = parse_options_header(request.headers.get("content-type", ""))
     media_type = media_type.lower()
     if media_type != "application/json" and not (media_type.startswith("application/") and media_type.endswith("+json")):
-        return None
+        yield None
+        return
     body = bytearray()
-    async for chunk in request.stream():
-        if limit is not None and len(body) + len(chunk) > limit:
-            raise RequestEntityTooLarge()
-        body.extend(chunk)
-    return body
+    async with aclosing(_limited_body(request, limit)) as stream:
+        async for chunk in stream:
+            body.extend(chunk)
+    yield body
+
+
+@asynccontextmanager
+async def _document_file(request: Request, limit):
+    media_type, _ = parse_options_header(request.headers.get("content-type", ""))
+    if media_type.lower() != "multipart/form-data":
+        yield None
+        return
+    async with aclosing(_limited_body(request, limit)) as stream:
+        try:
+            form = await MultiPartParser(request.headers, stream, max_files=1, max_fields=8,
+                                         max_part_size=16 * 1024).parse()
+        except MultiPartException:
+            raise BadRequest("Invalid document upload form.") from None
+    try:
+        uploaded = form.get("file")
+        yield uploaded if isinstance(uploaded, UploadFile) else None
+    finally:
+        await form.close()
 
 
 def asgi_from_flask(flask_app):
     database = flask_app.extensions["axiom_database"]
     hosts = flask_app.config["AXIOM_TRUSTED_HOSTS"]
-    headers = security_headers(flask_app.config["AXIOM_ENV"] == "production")
+    production = flask_app.config["AXIOM_ENV"] == "production"
+    headers = security_headers(production)
     max_body_size = flask_app.config["MAX_CONTENT_LENGTH"]
     uploads = flask_app.config["UPLOAD_FOLDER"]
 
@@ -128,7 +160,7 @@ def asgi_from_flask(flask_app):
         # Preserve the Flask JSON and signed-cookie response while routes migrate.
         return session_wire_response(flask_app.json.response(payload), status_code, login_state)
 
-    async def session_endpoint(request: Request, operation, *args, reads_json=False):
+    async def session_endpoint(request: Request, operation, *args, body_loader=None, upload_sid=None):
         if not host_is_allowed(request):
             return session_response({"error": "Untrusted host"}, 400)
         cookie_header = "; ".join(request.headers.getlist("cookie"))
@@ -140,14 +172,31 @@ def asgi_from_flask(flask_app):
         if error:
             return session_response({"error": error}, 403, login_state)
 
-        if reads_json:
-            if login_state.get("user_id") is None:
+        if body_loader is None:
+            return await run_in_threadpool(authenticated_operation, operation, login_state, *args)
+        if login_state.get("user_id") is None:
+            return session_response({"error": "Not authenticated"}, 401, login_state)
+        if upload_sid is not None:
+            rejected = await run_in_threadpool(check_upload_owner, login_state, upload_sid)
+            if rejected is not None:
+                return rejected
+        try:
+            async with body_loader(request, max_body_size) as body:
+                return await run_in_threadpool(authenticated_operation, operation, login_state, *args, body)
+        except HTTPException as error:
+            return session_wire_response(error.get_response(), error.code, login_state)
+
+    def check_upload_owner(login_state, sid):
+        # Verify ownership before parsing large uploads and again when submitting the job.
+        with database.session() as db:
+            account = accounts.account_from_session(db, login_state)
+            if account is None:
                 return session_response({"error": "Not authenticated"}, 401, login_state)
             try:
-                args = (*args, await _json_body(request, max_body_size))
-            except RequestEntityTooLarge as error:
-                return session_wire_response(error.get_response(), 413, login_state)
-        return await run_in_threadpool(authenticated_operation, operation, login_state, *args)
+                sessions.get_owned(db, account.id, sid)
+            except ServiceError as error:
+                return session_response({"ok": False, "error": error.message}, error.status, login_state)
+        return None
 
     def authenticated_operation(operation, login_state, *args):
         with database.session() as db:
@@ -158,6 +207,10 @@ def asgi_from_flask(flask_app):
                 payload = operation(db, account, *args)
             except ServiceError as error:
                 return session_response({"ok": False, "error": error.message}, error.status, login_state)
+        if isinstance(payload, documents.UploadResult):
+            wire = flask_app.json.response(payload.payload)
+            wire.headers.update(payload.headers)
+            return session_wire_response(wire, payload.status, login_state)
         return session_response(payload, 200, login_state)
 
     @app.api_route("/api/session/{sid}/data", methods=["GET", "HEAD"])
@@ -196,11 +249,11 @@ def asgi_from_flask(flask_app):
 
     @app.post("/api/session/create")
     async def create_session(request: Request):
-        return await session_endpoint(request, create_study, reads_json=True)
+        return await session_endpoint(request, create_study, body_loader=_json_body)
 
     @app.post("/api/session/{sid}/save_notes")
     async def save_notes(request: Request, sid: str):
-        return await session_endpoint(request, save_study_notes, sid, reads_json=True)
+        return await session_endpoint(request, save_study_notes, sid, body_loader=_json_body)
 
     @app.post("/api/session/{sid}/clear_docs")
     async def clear_docs(request: Request, sid: str):
@@ -209,6 +262,39 @@ def asgi_from_flask(flask_app):
     @app.delete("/api/session/{sid}/delete")
     async def delete_session(request: Request, sid: str):
         return await session_endpoint(request, delete_study, sid)
+
+    def submit_document(db, user, sid, respond_async, uploaded):
+        study = sessions.get_owned(db, user.id, sid)
+        if uploaded is None:
+            return documents.UploadResult({"error": "No file provided"}, 400)
+        return documents.upload_document(database, db, study, uploaded.filename, uploaded.file, uploads,
+                                         respond_async=respond_async)
+
+    @app.post("/api/session/{sid}/upload_doc")
+    async def upload_doc(request: Request, sid: str):
+        respond_async = production or "respond-async" in request.headers.get("Prefer", "").lower()
+        return await session_endpoint(request, submit_document, sid, respond_async,
+                                      body_loader=_document_file, upload_sid=sid)
+
+    @app.api_route("/api/session/{sid}/annotations", methods=["GET", "HEAD"])
+    async def read_annotations(request: Request, sid: str):
+        def read(db, user):
+            return documents.read_annotations(sessions.get_owned(db, user.id, sid))
+        return await session_endpoint(request, read)
+
+    def save_document_annotations(db, user, sid, body):
+        study = sessions.get_owned(db, user.id, sid)
+        if body is None:
+            raise UnsupportedMediaType()
+        try:
+            data = flask_app.json.loads(body)
+        except ValueError:
+            raise BadRequest() from None
+        return documents.save_annotations(db, study, data or {})
+
+    @app.post("/api/session/{sid}/annotations")
+    async def save_annotations(request: Request, sid: str):
+        return await session_endpoint(request, save_document_annotations, sid, body_loader=_json_body)
 
     app.mount("/", bridge)
     return app

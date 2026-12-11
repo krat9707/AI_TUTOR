@@ -14,6 +14,7 @@ from sqlalchemy import text
 from axiom import create_app
 from axiom.models import IngestionJob, Interaction, StudySession, User
 from axiom.services import jobs
+from axiom.worker import process_once
 
 
 @unittest.skipUnless(find_spec("fastapi") and find_spec("a2wsgi"), "ASGI extra is optional")
@@ -38,6 +39,12 @@ class ASGITests(unittest.IsolatedAsyncioTestCase):
         self.client = await self.enterAsyncContext(httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url=self.base_url,
         ))
+
+    def credentials(self, account):
+        serializer = self.flask_app.session_interface.get_signing_serializer(self.flask_app)
+        token = "fixture-csrf-token"
+        signed = serializer.dumps({"user_id": account.id, "csrf_token": token})
+        return {"Cookie": f"session={signed}", "X-CSRF-Token": token}
 
     async def test_health_checks_match_flask_and_reject_untrusted_hosts(self):
         headers = ("cache-control", "x-content-type-options", "x-frame-options",
@@ -158,14 +165,7 @@ class ASGITests(unittest.IsolatedAsyncioTestCase):
             other = User(username="other", email="other@example.test", password="fixture-hash")
             db.add_all([owner, other])
 
-        serializer = self.flask_app.session_interface.get_signing_serializer(self.flask_app)
-
-        def credentials(account):
-            token = "fixture-csrf-token"
-            signed = serializer.dumps({"user_id": account.id, "csrf_token": token})
-            return {"Cookie": f"session={signed}", "X-CSRF-Token": token}
-
-        headers = credentials(owner)
+        headers = self.credentials(owner)
         create_path = "/api/session/create"
         wrong_token = {**headers, "X-CSRF-Token": "wrong"}
         self.assertEqual((await self.client.post(create_path, headers=wrong_token, json={})).status_code, 403)
@@ -192,7 +192,7 @@ class ASGITests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(created.status_code, 200)
             sid = created.json()["sid"]
             path = f"/api/session/{sid}"
-            other_headers = credentials(other)
+            other_headers = self.credentials(other)
             self.assertEqual((await self.client.post(f"{path}/save_notes", headers=other_headers, json={})).status_code, 404)
             self.assertEqual((await self.client.post(f"{path}/clear_docs", headers=other_headers)).status_code, 404)
             self.assertEqual((await self.client.delete(f"{path}/delete", headers=other_headers)).status_code, 404)
@@ -228,3 +228,63 @@ class ASGITests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((deleted.status_code, deleted.json()), (200, {"ok": True}))
             self.assertEqual((await self.client.get(f"{path}/data", headers=headers)).status_code, 404)
             self.assertEqual((await self.client.get(f"{path}/ingestion/fixture-job", headers=headers)).status_code, 404)
+
+    async def test_native_document_upload_and_annotations(self):
+        with self.database.transaction() as db:
+            owner = User(username="owner", email="owner@example.test", password="fixture-hash")
+            other = User(username="other", email="other@example.test", password="fixture-hash")
+            study = StudySession(user=owner, topic="Notes test", content_type="text")
+            db.add_all([study, other])
+
+        path = f"/api/session/{study.sid}"
+        headers = self.credentials(owner)
+        other_headers = self.credentials(other)
+        file = {"file": ("lecture.txt", b"Synthetic document", "text/plain")}
+
+        def unexpected_flask_document_route(*args, **kwargs):
+            self.fail("ASGI document request reached a Flask view")
+
+        with patch.dict(self.flask_app.view_functions, dict.fromkeys(
+            ("api_upload_doc", "api_get_annotations", "api_save_annotations"), unexpected_flask_document_route,
+        )):
+            untrusted = await self.client.post(f"{path}/upload_doc", headers={**headers, "X-CSRF-Token": ""}, files=file)
+            self.assertEqual(untrusted.status_code, 403)
+
+            async def unread_upload():
+                self.fail("A cross-account upload body was parsed")
+                yield b""
+
+            foreign = await self.client.post(f"{path}/upload_doc", headers={
+                **other_headers, "Content-Type": "multipart/form-data; boundary=fixture",
+            }, content=unread_upload())
+            self.assertEqual(foreign.status_code, 404)
+            oversized = await self.client.post(f"{path}/upload_doc", headers=headers,
+                                               files={"file": ("large.txt", b"x" * 512)})
+            self.assertEqual(oversized.status_code, 413)
+            multiple = await self.client.post(f"{path}/upload_doc", headers=headers,
+                                               files=[("file", ("first.txt", b"first")), ("file", ("second.txt", b"second"))])
+            self.assertEqual(multiple.status_code, 400)
+            invalid = await self.client.post(f"{path}/upload_doc", headers=headers,
+                                             files={"file": ("invalid.pdf", b"fixture text")})
+            self.assertEqual(invalid.status_code, 415)
+            with self.database.session() as db:
+                self.assertEqual(db.query(IngestionJob).count(), 0)
+
+            submitted = await self.client.post(f"{path}/upload_doc", headers=headers, files=file)
+            self.assertEqual(submitted.status_code, 202)
+            job_id = submitted.json()["job_id"]
+            self.assertEqual(submitted.headers["Location"], f"{path}/ingestion/{job_id}")
+            self.assertEqual(submitted.headers["Preference-Applied"], "respond-async")
+            self.assertTrue(process_once(self.database, self.config["UPLOAD_FOLDER"], job_id))
+            status = (await self.client.get(submitted.headers["Location"], headers=headers)).json()
+            self.assertEqual((status["status"], status["result"]["type"]), ("succeeded", "txt"))
+
+            annotation = {"page": 1, "id": 7, "text": "Synthetic document", "color": "yellow", "rects": []}
+            rejected = await self.client.post(f"{path}/annotations", headers=other_headers, json={"annotations": []})
+            self.assertEqual(rejected.status_code, 404)
+            malformed = await self.client.post(f"{path}/annotations", headers=headers, json={"annotations": "invalid"})
+            self.assertEqual(malformed.status_code, 400)
+            saved = await self.client.post(f"{path}/annotations", headers=headers, json={"annotations": [annotation]})
+            self.assertEqual(saved.status_code, 200)
+            result = await self.client.get(f"{path}/annotations", headers=headers)
+            self.assertEqual(result.json(), {"ok": True, "annotations": [annotation]})

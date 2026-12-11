@@ -3,8 +3,6 @@
 import hashlib
 import json
 import os
-from pathlib import Path
-from uuid import uuid4
 
 from flask import current_app, jsonify, request, send_from_directory
 from werkzeug.utils import secure_filename
@@ -14,9 +12,7 @@ from ..handlers import new_index
 from ..source_state import invalidate_source_artifacts
 from ..media import AUDIO_TYPES, AUDIO_UPLOAD_LIMIT, transcribe_audio
 from ..web_db import db
-from ..services import jobs
-from ..storage import LocalDocumentSpool
-from ..worker import process_once
+from ..services import documents, jobs
 from ..services.document_ingestion import source_key
 
 
@@ -26,38 +22,11 @@ def api_upload_doc(sid):
     if "file" not in request.files:
         return jsonify(error="No file provided"), 400
     f = request.files["file"]
-    name = secure_filename(f.filename or "")
-    extension = Path(name).suffix.lower().lstrip(".")
-    if not name or len(name) > 200 or extension not in ("pdf", "txt"):
-        return jsonify(error="Only PDF and TXT supported; use a valid filename"), 400
-    job_id = str(uuid4())
-    uploads = current_app.config["UPLOAD_FOLDER"]
-    spool = LocalDocumentSpool(uploads)
-    digest, size = spool.stage(job_id, f.stream, extension)
-    try:
-        jobs.enqueue(db.session, study, job_id, name, digest, size)
-        db.session.commit()
-    except Exception:
-        db.session.rollback()
-        # A commit failure can have an uncertain outcome; retain the staged file
-        # for reconciliation rather than deleting a possibly committed input.
-        raise
-    if "respond-async" in request.headers.get("Prefer", "").lower() or current_app.config["AXIOM_ENV"] == "production":
-        response = jsonify(ok=True, job_id=job_id, status="queued")
-        response.headers["Location"] = f"/api/session/{sid}/ingestion/{job_id}"
-        response.headers["Preference-Applied"] = "respond-async"
-        return response, 202
-    # Compatibility for local clients. It uses the exact same durable worker
-    # and lease protocol, never a second ingestion path.
-    process_once(db.database, uploads, job_id)
-    db.session.expire_all()
-    job = jobs.get_owned_job(db.session, current_user().id, sid, job_id)
-    payload = jobs.status_payload(job)
-    if job.status == "succeeded":
-        return jsonify(payload["result"])
-    if job.status in ("queued", "running"):
-        return jsonify(payload), 202
-    return jsonify(payload), 409 if job.status == "cancelled" else 422
+    result = documents.upload_document(
+        db.database, db.session, study, f.filename, f.stream, current_app.config["UPLOAD_FOLDER"],
+        respond_async=current_app.config["AXIOM_ENV"] == "production" or "respond-async" in request.headers.get("Prefer", "").lower(),
+    )
+    return jsonify(result.payload), result.status, result.headers
 
 
 @login_required
@@ -209,21 +178,13 @@ def api_ocr_figures(sid):
 
 @login_required
 def api_get_annotations(sid):
-    s = owned_session(sid)
-    try:
-        anns = json.loads(s.annotations_json or "[]")
-    except Exception:
-        anns = []
-    return jsonify({"ok": True, "annotations": anns})
+    return jsonify(documents.read_annotations(owned_session(sid)))
 
 
 @login_required
 def api_save_annotations(sid):
-    s = owned_session(sid)
-    data = request.get_json() or {}
-    s.annotations_json = json.dumps(data.get("annotations", []))
-    db.session.commit()
-    return jsonify({"ok": True})
+    study = owned_session(sid)
+    return jsonify(documents.save_annotations(db.session, study, request.get_json() or {}))
 
 
 def register_routes(app):
