@@ -1,4 +1,5 @@
 """Durable queue leases and fenced publication; no web-framework dependency."""
+import json
 from dataclasses import dataclass
 from datetime import timedelta
 from uuid import uuid4
@@ -13,6 +14,16 @@ from .errors import ServiceError
 LEASE_SECONDS = 900
 MAX_ATTEMPTS = 3
 ACTIVE = ("queued", "running")
+
+_ERROR_MESSAGES = {
+    "no_readable_text": "This document has no readable text. Check OCR configuration for scanned PDFs.",
+    "invalid_text_encoding": "Text documents must be UTF-8 encoded.",
+    "invalid_type": "Only PDF and TXT supported.",
+    "missing_or_corrupt_input": "The staged file is unavailable. Upload it again.",
+    "processing_failed": "Document processing failed. Please retry.",
+    "attempts_exhausted": "Document processing could not finish in the retry budget.",
+    "superseded": "The document was replaced or cleared.",
+}
 
 
 @dataclass(frozen=True)
@@ -163,6 +174,20 @@ def get_owned_job(db: Session, user_id: int, sid: str, job_id: str) -> Ingestion
     if job is None:
         raise ServiceError("Job not found", 404)
     return job
+
+
+def status_payload(job: IngestionJob) -> dict:
+    result = json.loads(job.result_json) if job.status == "succeeded" and job.result_json else None
+    error = None
+    if job.status in ("failed", "cancelled"):
+        error = _ERROR_MESSAGES.get(job.error_code, "Processing failed")
+    return {"ok": job.status in ("queued", "running", "succeeded"), "job_id": job.id,
+            "status": job.status, "attempts": job.attempts, "result": result,
+            "error_code": job.error_code, "error": error}
+
+
+def read_status(db: Session, user_id: int, sid: str, job_id: str) -> dict:
+    return status_payload(get_owned_job(db, user_id, sid, job_id))
 
 
 def lock_generation(db: Session, session_id: int, generation: int) -> StudySession:

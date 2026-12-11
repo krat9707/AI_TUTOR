@@ -4,7 +4,7 @@ from functools import wraps
 
 from flask import abort, jsonify, session
 
-from .services.accounts import lookup_account
+from .services.accounts import account_from_session
 from .services.sessions import get_owned
 from .web_db import db
 
@@ -19,13 +19,7 @@ def login_required(f):
 
 
 def current_user():
-    uid = session.get("user_id")
-    if uid is None:
-        return None
-    user = lookup_account(db.session, uid)
-    if user is None:
-        session.clear()
-    return user
+    return account_from_session(db.session, session)
 
 
 def owned_session(sid):

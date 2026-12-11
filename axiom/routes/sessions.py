@@ -5,8 +5,7 @@ import os
 from flask import current_app, jsonify
 
 from ..auth import current_user, login_required, owned_session
-from ..ai.retrieval import RAGHelper
-from ..source_state import clear_source, source_text
+from ..source_state import clear_source
 from ..web_db import db
 from ..schemas import SessionCreateRequest, NotesRequest
 from ..services import sessions as session_service, jobs
@@ -22,32 +21,7 @@ def api_create_session():
 
 @login_required
 def api_session_data(sid):
-    s = owned_session(sid)
-    # Compute a source-based chunk count without initiating paid inference.
-    # Exact persisted index metadata will replace this in the storage milestone.
-    doc_count = len(RAGHelper()._split(source_text(s)))
-    job = jobs.latest_job(db.session, s.id)
-    ingestion = {"job_id": job.id, "status": job.status, "error_code": job.error_code} if job and job.generation == s.source_generation else None
-    return jsonify({
-        "sid":           s.sid,
-        "topic":         s.topic,
-        "category":      s.category,
-        "knowledge_level": s.knowledge_lvl,
-        "learning_goal": s.learning_goal,
-        "time_available": s.time_avail,
-        "style":         s.style,
-        "analysis":      s.analysis,
-        "roadmap":       s.roadmap,
-        "resources":     s.resources,
-        "summary":       s.summary,
-        "notes":         s.notes,
-        "youtube_url":   s.youtube_url,
-        "pdf_filename":  s.pdf_filename,
-        "content_type":  s.content_type,
-        "doc_count":     doc_count,
-        "ingestion":     ingestion,
-        "created_at":    s.created_at.strftime("%b %d, %Y") if s.created_at else "",
-    })
+    return jsonify(session_service.read_data(db.session, current_user().id, sid))
 
 
 @login_required

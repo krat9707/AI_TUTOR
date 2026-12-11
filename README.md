@@ -68,7 +68,7 @@ poetry install -E asgi
 poetry run uvicorn axiom.asgi:create_asgi_app --factory --host 127.0.0.1 --port 5051
 ```
 
-FastAPI handles `/health/live` and `/health/ready`. The existing study pages, authentication, and APIs run through the Flask adapter. Keep using the same worker command for uploads. If this environment uses PostgreSQL, install both extras with `poetry install -E asgi -E postgres`.
+FastAPI handles the health checks, saved session data, and document upload status. Sign-in, study pages, and write operations use the Flask adapter and its signed session cookie. Keep using the same worker command for uploads. If this environment uses PostgreSQL, install both extras with `poetry install -E asgi -E postgres`.
 
 ## Tests
 

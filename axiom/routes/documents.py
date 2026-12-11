@@ -20,25 +20,6 @@ from ..worker import process_once
 from ..services.document_ingestion import source_key
 
 
-_ERROR_MESSAGES = {
-    "no_readable_text": "This document has no readable text. Check OCR configuration for scanned PDFs.",
-    "invalid_text_encoding": "Text documents must be UTF-8 encoded.",
-    "invalid_type": "Only PDF and TXT supported.",
-    "missing_or_corrupt_input": "The staged file is unavailable. Upload it again.",
-    "processing_failed": "Document processing failed. Please retry.",
-    "attempts_exhausted": "Document processing could not finish in the retry budget.",
-    "superseded": "The document was replaced or cleared.",
-}
-
-
-def _job_payload(job):
-    result = json.loads(job.result_json) if job.status == "succeeded" and job.result_json else None
-    return {"ok": job.status in ("queued", "running", "succeeded"), "job_id": job.id,
-            "status": job.status, "attempts": job.attempts, "result": result,
-            "error_code": job.error_code,
-            "error": _ERROR_MESSAGES.get(job.error_code, "Processing failed") if job.status in ("failed", "cancelled") else None}
-
-
 @login_required
 def api_upload_doc(sid):
     study = owned_session(sid)
@@ -71,7 +52,7 @@ def api_upload_doc(sid):
     process_once(db.database, uploads, job_id)
     db.session.expire_all()
     job = jobs.get_owned_job(db.session, current_user().id, sid, job_id)
-    payload = _job_payload(job)
+    payload = jobs.status_payload(job)
     if job.status == "succeeded":
         return jsonify(payload["result"])
     if job.status in ("queued", "running"):
@@ -81,7 +62,7 @@ def api_upload_doc(sid):
 
 @login_required
 def api_ingestion_status(sid, job_id):
-    return jsonify(_job_payload(jobs.get_owned_job(db.session, current_user().id, sid, job_id)))
+    return jsonify(jobs.read_status(db.session, current_user().id, sid, job_id))
 
 
 @login_required

@@ -3,8 +3,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..ai.providers import accepts_model, get_preferred_model
+from ..ai.retrieval import RAGHelper
 from ..models import StudySession, User
 from ..schemas import SessionCreateRequest
+from ..source_state import source_text
+from . import jobs
 from .errors import ServiceError
 
 
@@ -13,6 +16,36 @@ def get_owned(db: Session, user_id: int, sid: str) -> StudySession:
     if study is None:
         raise ServiceError("Not found", 404)
     return study
+
+
+def read_data(db: Session, user_id: int, sid: str) -> dict:
+    study = get_owned(db, user_id, sid)
+    # Estimate chunks from the saved source without contacting an embedding provider.
+    doc_count = len(RAGHelper()._split(source_text(study)))
+    job = jobs.latest_job(db, study.id)
+    ingestion = None
+    if job and job.generation == study.source_generation:
+        ingestion = {"job_id": job.id, "status": job.status, "error_code": job.error_code}
+    return {
+        "sid": study.sid,
+        "topic": study.topic,
+        "category": study.category,
+        "knowledge_level": study.knowledge_lvl,
+        "learning_goal": study.learning_goal,
+        "time_available": study.time_avail,
+        "style": study.style,
+        "analysis": study.analysis,
+        "roadmap": study.roadmap,
+        "resources": study.resources,
+        "summary": study.summary,
+        "notes": study.notes,
+        "youtube_url": study.youtube_url,
+        "pdf_filename": study.pdf_filename,
+        "content_type": study.content_type,
+        "doc_count": doc_count,
+        "ingestion": ingestion,
+        "created_at": study.created_at.strftime("%b %d, %Y") if study.created_at else "",
+    }
 
 
 def create(db: Session, user: User, data: SessionCreateRequest) -> StudySession:

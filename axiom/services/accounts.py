@@ -16,6 +16,16 @@ def lookup_account(db: Session, user_id):
     return db.get(User, user_id) if type(user_id) is int and user_id > 0 else None
 
 
+def account_from_session(db: Session, login_state):
+    user_id = login_state.get("user_id")
+    if user_id is None:
+        return None
+    user = lookup_account(db, user_id)
+    if user is None:
+        login_state.clear()
+    return user
+
+
 def register(db: Session, data: RegisterRequest) -> User:
     email = data.email.lower()
     if len(email) > 120:
