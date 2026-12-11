@@ -32,7 +32,7 @@ from axiom.migrations import LATEST_VERSION, schema_version, upgrade_database
 from axiom.migrations.transfer import copy_sqlite
 from axiom.models import IngestionJob, Interaction, StudySession, User, utc_now
 from axiom.services import jobs
-from axiom.storage import LocalSourceSpool
+from axiom.storage import LocalObjectStore, SourceSpool
 from axiom.worker import process_once
 
 
@@ -137,7 +137,7 @@ class PostgresTests(unittest.TestCase):
         upgrade_database(database.engine)
 
         uploads = str(self.directory / "queue-uploads")
-        spool = LocalSourceSpool(uploads)
+        spool = SourceSpool(LocalObjectStore(uploads))
         expired_id, ready_id = str(uuid4()), str(uuid4())
         lesson = "Synthetic geometry lesson"
         digest, size = spool.stage(ready_id, BytesIO(b"synthetic audio fixture"), "wav")
@@ -161,7 +161,7 @@ class PostgresTests(unittest.TestCase):
                 patch("axiom.services.audio_ingestion.transcribe_audio", return_value=lesson),
             ):
                 self.assertTrue(process_once(database, uploads))
-            self.assertFalse(spool.path(ready_id).exists())
+            self.assertFalse(spool.storage.local_path(spool.key(ready_id)).exists())
             with database.session() as session:
                 ready = session.get(IngestionJob, ready_id)
                 self.assertEqual((ready.status, ready.attempts), ("succeeded", 1))
@@ -258,7 +258,7 @@ class PostgresTests(unittest.TestCase):
 
 def main():
     # libpq must not inherit a production host, service or connection option.
-    environment = {key: value for key, value in os.environ.items() if not key.startswith("PG")}
+    environment = {key: value for key, value in os.environ.items() if not key.startswith(("PG", "AXIOM_S3_"))}
     environment["PYTHON_DOTENV_DISABLED"] = "1"
     with patch.dict(os.environ, environment, clear=True), TemporaryDirectory(prefix="axiom-pg-", dir="/tmp") as tmp:
         directory = Path(tmp)

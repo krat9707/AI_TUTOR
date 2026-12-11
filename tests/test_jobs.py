@@ -18,7 +18,7 @@ from http_fixture import client_for, make_app
 from axiom.database import Database, database_url
 from axiom.models import IngestionJob, StudySession, utc_now
 from axiom.services import jobs
-from axiom.storage import LocalSourceSpool, sweep_terminal_inputs
+from axiom.storage import LocalObjectStore, SourceSpool, sweep_terminal_inputs
 from axiom.worker import process_once
 
 
@@ -37,6 +37,9 @@ class IngestionTests(unittest.TestCase):
         self.register(self.client, "one")
         self.headers = self.csrf(self.client, "/dashboard")
         self.sid = self.create(self.client, self.headers)
+
+    def staged_path(self, job_id):
+        return self.uploads / SourceSpool.key(job_id)
 
     def csrf(self, client, page):
         html = client.get(page).text
@@ -64,13 +67,12 @@ class IngestionTests(unittest.TestCase):
         job_id = self.enqueue(b"Synthetic geometry lesson")
         self.assertEqual(self.status(job_id).json()["status"], "queued")
         self.assertEqual(self.client.get(f"/api/session/{self.sid}/data").json()["doc_count"], 0)
-        spool = LocalSourceSpool(self.uploads)
-        self.assertTrue(spool.path(job_id).is_file())
+        self.assertTrue(self.staged_path(job_id).is_file())
         restarted = make_app(self, self.config)
         # A standalone worker has its own engine and no web application context.
         self.assertTrue(process_once(self.worker, str(self.uploads)))
         self.assertFalse(process_once(self.worker, str(self.uploads)))
-        self.assertFalse(spool.path(job_id).exists())
+        self.assertFalse(self.staged_path(job_id).exists())
         response = self.status(job_id).json()
         self.assertEqual(response["status"], "succeeded")
         self.assertGreater(response["result"]["chunks"], 0)
@@ -152,13 +154,12 @@ class IngestionTests(unittest.TestCase):
     def test_spool_reconciliation_retains_active_job_inputs(self):
         cancelled = self.enqueue(b"Cancelled fixture")
         active = self.enqueue(b"Active fixture")
-        spool = LocalSourceSpool(self.uploads)
         old = time.time() - 7200
         for job_id in (cancelled, active):
-            os.utime(spool.path(job_id), (old, old))
-        self.assertEqual(sweep_terminal_inputs(self.worker, str(self.uploads)), 1)
-        self.assertFalse(spool.path(cancelled).exists())
-        self.assertTrue(spool.path(active).exists())
+            os.utime(self.staged_path(job_id), (old, old))
+        self.assertEqual(sweep_terminal_inputs(self.worker, LocalObjectStore(self.uploads)), 1)
+        self.assertFalse(self.staged_path(cancelled).exists())
+        self.assertTrue(self.staged_path(active).exists())
 
     def test_audio_job_retries_after_restart_and_supersedes_document_job(self):
         pending = self.enqueue(b"Pending doc")
@@ -174,7 +175,7 @@ class IngestionTests(unittest.TestCase):
             job_id = response.json()["job_id"]
             provider.assert_not_called()
             self.assertEqual(self.status(pending).json()["status"], "cancelled")
-            self.assertTrue(LocalSourceSpool(self.uploads).path(job_id).exists())
+            self.assertTrue(self.staged_path(job_id).exists())
 
             restarted_app = make_app(self, self.config)
             reopened = client_for(self, restarted_app)
@@ -198,7 +199,7 @@ class IngestionTests(unittest.TestCase):
         result = self.status(job_id).json()
         self.assertEqual((result["status"], result["attempts"]), ("succeeded", 2))
         self.assertEqual(self.client.get(result["result"]["audio_url"]).content, payload)
-        self.assertFalse(LocalSourceSpool(self.uploads).path(job_id).exists())
+        self.assertFalse(self.staged_path(job_id).exists())
         with self.worker.session() as session:
             study = session.scalar(select(StudySession).where(StudySession.sid == self.sid))
             self.assertEqual((study.content_type, study.raw_text, study.topic),
@@ -222,8 +223,7 @@ class IngestionTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 202, response.text)
                 job_id = response.json()["job_id"]
                 provider.assert_not_called()
-                spool = LocalSourceSpool(self.uploads)
-                self.assertEqual(spool.path(job_id).read_bytes(), b"dQw4w9WgXcQ")
+                self.assertEqual(self.staged_path(job_id).read_bytes(), b"dQw4w9WgXcQ")
                 restarted = make_app(self, self.config)
                 self.assertTrue(process_once(restarted.state.database, str(self.uploads), job_id))
                 retry = self.status(job_id).json()
@@ -234,7 +234,7 @@ class IngestionTests(unittest.TestCase):
                 self.assertTrue(process_once(self.worker, str(self.uploads), job_id))
                 finished = self.status(job_id).json()
                 self.assertEqual((finished["status"], finished["attempts"]), ("succeeded", 2))
-                self.assertFalse(spool.path(job_id).exists())
+                self.assertFalse(self.staged_path(job_id).exists())
         self.assertEqual(self.status(pending).json()["status"], "cancelled")
         with self.worker.session() as session:
             study = session.scalar(select(StudySession).where(StudySession.sid == self.sid))

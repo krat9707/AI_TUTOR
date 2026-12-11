@@ -5,6 +5,7 @@ import logging
 import os
 import threading
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -13,9 +14,12 @@ from .database import Database, database_url
 from .migrations import assert_current
 from .services import jobs, youtube
 from .services.audio_ingestion import TranscriptionFailed, prepare_audio
-from .services.document_ingestion import InvalidDocument, discard_candidates, prepare_document
+from .services.document_ingestion import InvalidDocument, prepare_document
 from .services.errors import ServiceError
-from .storage import LocalSourceSpool, sweep_terminal_inputs
+from .storage import (
+    LocalObjectStore, SourceSpool, StorageUnavailable, discard_objects, make_storage,
+    session_media_keys, storage_options, sweep_terminal_inputs,
+)
 
 log = logging.getLogger(__name__)
 
@@ -29,35 +33,47 @@ def _heartbeat(database: Database, work: jobs.Claim, stop: threading.Event):
             log.warning("Worker lease renewal failed")
 
 
-def process_once(database: Database, upload_dir: str, job_id: str | None = None) -> bool:
+def process_once(database: Database, upload_dir: str, job_id: str | None = None, *, storage=None) -> bool:
     work = jobs.claim(database, job_id)
     if work is None:
         return False
     kind = jobs.source_kind(work.name)
     uploads = Path(upload_dir).resolve()
-    spool = LocalSourceSpool(uploads)
+    storage = storage if storage is not None else LocalObjectStore(uploads)
+    spool = SourceSpool(storage)
     stop = threading.Event()
     heartbeat = threading.Thread(target=_heartbeat, args=(database, work, stop), daemon=True)
     heartbeat.start()
-    published = False
     terminal = False
+    files = ()
     try:
         try:
-            source = spool.verified_path(work.job_id, work.digest, work.size)
-        except (OSError, ValueError):
-            terminal = jobs.fail(database, work, "missing_or_corrupt_input", False) == "failed"
-            return True
-        try:
-            if kind == "youtube":
-                prepared = youtube.prepare_queued_youtube(database, work, source, uploads)
-            else:
-                prepare = prepare_audio if kind == "audio" else prepare_document
-                prepared = prepare(work, source, uploads)
+            with ExitStack() as stack:
+                try:
+                    source = stack.enter_context(spool.verified_file(work.job_id, work.digest, work.size))
+                except (FileNotFoundError, ValueError):
+                    terminal = jobs.fail(database, work, "missing_or_corrupt_input", False) == "failed"
+                    return True
+                if kind == "youtube":
+                    prepared = youtube.prepare_queued_youtube(database, work, source, uploads)
+                elif kind == "audio":
+                    prepared = prepare_audio(work, source, uploads)
+                    files = (prepared.filename,)
+                else:
+                    prepared = prepare_document(work, source, uploads)
+                    files = tuple(name for name in (prepared.pdf_filename, prepared.figures_filename) if name)
+            # A committed source only references complete objects.
+            for name in files:
+                storage.put_file(name, uploads / name)
         except InvalidDocument as error:
             terminal = jobs.fail(database, work, str(error), False) == "failed"
             return True
         except TranscriptionFailed:
             terminal = jobs.fail(database, work, "transcription_failed", True) == "failed"
+            return True
+        except StorageUnavailable:
+            discard_objects(storage, files)
+            terminal = jobs.fail(database, work, "storage_unavailable", True) == "failed"
             return True
         except ServiceError as error:
             code = error.code or "processing_failed"
@@ -65,30 +81,44 @@ def process_once(database: Database, upload_dir: str, job_id: str | None = None)
             return True
         except Exception:
             log.warning("Source processing failed; retrying within job budget")
+            discard_objects(storage, files)
             code = {"audio": "audio_processing_failed", "youtube": "youtube_provider_unavailable"}.get(
                 kind, "processing_failed",
             )
             terminal = jobs.fail(database, work, code, True) == "failed"
             return True
-        # A failure during COMMIT can have an uncertain outcome. Do not delete
-        # candidates if publication might already have committed.
+
+        previous_files = set()
+
+        def publish(study):
+            previous_files.update(session_media_keys(study))
+            prepared.publish(study)
+
+        # A failure during COMMIT can have an uncertain outcome. Preserve objects
+        # that the transaction might already have published.
         try:
-            published = jobs.complete(database, work, prepared.publish, json.dumps(prepared.result()))
+            published = jobs.complete(database, work, publish, json.dumps(prepared.result()))
         except Exception:
             log.warning("Publication outcome uncertain; retained candidates for reconciliation")
             return True
-        if not published and kind != "youtube":
-            discard_candidates(work, uploads)
-        terminal = published
+        if published:
+            discard_objects(storage, previous_files.difference(files))
+            terminal = True
+        else:
+            discard_objects(storage, files)
         return True
     finally:
         stop.set()
         heartbeat.join(timeout=2)
         if terminal:
-            try:
-                spool.discard(work.job_id)
-            except OSError:
-                log.warning("Terminal document input cleanup deferred")
+            discard_objects(storage, (spool.key(work.job_id),))
+        for name in files:
+            local = uploads / name
+            if storage.local_path(name) != local:
+                try:
+                    local.unlink(missing_ok=True)
+                except OSError:
+                    log.warning("Worker scratch-file cleanup deferred")
 
 
 def main():
@@ -104,23 +134,33 @@ def main():
                         max_overflow=int(os.getenv("DB_MAX_OVERFLOW", "2")),
                         pool_timeout=int(os.getenv("DB_POOL_TIMEOUT", "15")))
     uploads = os.getenv("AXIOM_UPLOAD_DIR") or str(root / "uploads")
+    storage = None
     try:
         assert_current(database.engine)
+        Path(uploads).mkdir(parents=True, exist_ok=True)
+        storage = make_storage(uploads, storage_options())
         if args.once:
-            process_once(database, uploads)
-            sweep_terminal_inputs(database, uploads)
+            process_once(database, uploads, storage=storage)
+            sweep_terminal_inputs(database, storage)
             return
         next_sweep = 0.0
         while True:
             if time.monotonic() >= next_sweep:
-                sweep_terminal_inputs(database, uploads)
+                try:
+                    sweep_terminal_inputs(database, storage)
+                except StorageUnavailable:
+                    log.warning("Staged source reconciliation deferred")
                 next_sweep = time.monotonic() + 60
-            if not process_once(database, uploads):
+            if not process_once(database, uploads, storage=storage):
                 time.sleep(1)
     except KeyboardInterrupt:
         pass
     finally:
-        database.close()
+        try:
+            if storage is not None:
+                storage.close()
+        finally:
+            database.close()
 
 
 if __name__ == "__main__":

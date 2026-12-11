@@ -6,7 +6,7 @@ import json
 from anyio import CapacityLimiter, to_thread
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 from werkzeug.exceptions import BadRequest, HTTPException, RequestEntityTooLarge, UnsupportedMediaType
@@ -16,11 +16,13 @@ from starlette.staticfiles import StaticFiles
 from .config import ROOT, open_database, settings
 from .ai.providers import available_models, get_doc_models
 from .health import database_ready
+from .media_response import media_response
 from .schemas import LoginRequest, ModelRequest, NotesRequest, ProfileRequest, RegisterRequest, SessionCreateRequest, validate_payload
 from .pages import register_pages
 from .security import HTTPBoundary, SessionCookies, csrf_rejection
 from .services import accounts, documents, google_login as google, jobs, media_sources, sessions, uploads as source_uploads, youtube
 from .services.errors import ServiceError
+from .storage import StorageUnavailable, make_storage
 from .tutor_routes import TUTOR_ROUTES
 
 
@@ -80,17 +82,26 @@ def create_asgi_app(config=None):
     media_limiter = CapacityLimiter(4)
     cookies = SessionCookies(config["SECRET_KEY"], secure=production)
     database = open_database(config)
+    try:
+        storage = make_storage(uploads, config)
+    except BaseException:
+        database.close()
+        raise
 
     @asynccontextmanager
     async def lifespan(_app):
         try:
             yield
         finally:
-            await run_in_threadpool(database.close)
+            try:
+                await run_in_threadpool(storage.close)
+            finally:
+                await run_in_threadpool(database.close)
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None,
                   redirect_slashes=False, lifespan=lifespan)
     app.state.database = database
+    app.state.storage = storage
     app.state.config = config
     app.state.cookies = cookies
     app.add_middleware(HTTPBoundary, hosts=config["AXIOM_TRUSTED_HOSTS"], production=production)
@@ -127,10 +138,10 @@ def create_asgi_app(config=None):
             if rejected is not None:
                 return rejected
         if body_loader is None:
-            return await to_thread.run_sync(run_operation, operation, login_state, account_required, *args, limiter=limiter)
+            return await to_thread.run_sync(run_operation, request, operation, login_state, account_required, *args, limiter=limiter)
         try:
             async with body_loader(request, max_body_size) as body:
-                return await to_thread.run_sync(run_operation, operation, login_state, account_required, *args, body,
+                return await to_thread.run_sync(run_operation, request, operation, login_state, account_required, *args, body,
                                                 limiter=limiter)
         except HTTPException as error:
             return session_response({"ok": False, "error": error.description}, error.code, login_state)
@@ -147,22 +158,23 @@ def create_asgi_app(config=None):
                 return session_response(error.payload(), error.status, login_state)
         return None
 
-    def run_operation(operation, login_state, account_required, *args):
-        with database.session() as db:
-            actor = accounts.account_from_session(db, login_state) if account_required else login_state
-            if actor is None:
-                return session_response({"error": "Not authenticated"}, 401, login_state)
-            try:
+    def run_operation(request, operation, login_state, account_required, *args):
+        try:
+            with database.session() as db:
+                actor = accounts.account_from_session(db, login_state) if account_required else login_state
+                if actor is None:
+                    return session_response({"error": "Not authenticated"}, 401, login_state)
                 payload = operation(db, actor, *args)
-            except ServiceError as error:
-                return session_response(error.payload(), error.status, login_state)
-        if isinstance(payload, source_uploads.UploadResult):
-            return cookies.save(login_state, JSONResponse(payload.payload, status_code=payload.status,
-                                                          headers=payload.headers))
-        if isinstance(payload, media_sources.StoredMedia):
-            response = FileResponse(payload.path, media_type=payload.content_type, filename=payload.path.name,
-                                    content_disposition_type="inline")
-            return cookies.save(login_state, response)
+            if isinstance(payload, source_uploads.UploadResult):
+                response = JSONResponse(payload.payload, status_code=payload.status, headers=payload.headers)
+                return cookies.save(login_state, response)
+            if isinstance(payload, media_sources.StoredMedia):
+                return cookies.save(login_state, media_response(request, storage, payload))
+        except ServiceError as error:
+            return session_response(error.payload(), error.status, login_state)
+        except StorageUnavailable:
+            return session_response({"ok": False, "error": "Source storage is unavailable. Please retry."},
+                                    503, login_state)
         return session_response(payload, 200, login_state)
 
     @app.api_route("/api/session/{sid}/data", methods=["GET", "HEAD"])
@@ -197,11 +209,11 @@ def create_asgi_app(config=None):
         return {"ok": True}
 
     def clear_study_source(db, user, sid):
-        sessions.clear_documents(db, sessions.get_owned(db, user.id, sid), uploads)
+        sessions.clear_documents(db, sessions.get_owned(db, user.id, sid), storage)
         return {"ok": True}
 
     def delete_study(db, user, sid):
-        sessions.delete(db, sessions.get_owned(db, user.id, sid), uploads)
+        sessions.delete(db, sessions.get_owned(db, user.id, sid), storage)
         return {"ok": True}
 
     @app.post("/api/session/create")
@@ -226,7 +238,7 @@ def create_asgi_app(config=None):
         if uploaded is None:
             return source_uploads.UploadResult({"error": "No file provided"}, 400)
         return source_uploads.upload_document(database, db, study, uploaded.filename, uploaded.file, uploads,
-                                              respond_async=respond_async)
+                                              storage=storage, respond_async=respond_async)
 
     @app.post("/api/session/{sid}/upload_doc")
     async def upload_doc(request: Request, sid: str):
@@ -361,38 +373,40 @@ def create_asgi_app(config=None):
                 raise ServiceError("No audio file provided")
             title = form.get("title")
             return source_uploads.upload_audio(database, db, study, uploaded.filename, uploaded.file, uploads,
-                                               title if isinstance(title, str) else "", respond_async=respond_async)
+                                               title if isinstance(title, str) else "", storage=storage, respond_async=respond_async)
         return await session_endpoint(request, upload, body_loader=_multipart_form, upload_sid=sid, limiter=media_limiter)
 
     @app.api_route("/api/session/{sid}/audio/{filename}", methods=["GET", "HEAD"])
     async def serve_audio(request: Request, sid: str, filename: str):
         def read(db, user):
-            return media_sources.source_file(sessions.get_owned(db, user.id, sid), uploads, "audio", filename)
+            return media_sources.source_file(sessions.get_owned(db, user.id, sid), "audio", filename)
         return await session_endpoint(request, read)
 
     @app.api_route("/api/session/{sid}/pdf/{filename}", methods=["GET", "HEAD"])
     async def serve_pdf(request: Request, sid: str, filename: str):
         def read(db, user):
-            return media_sources.source_file(sessions.get_owned(db, user.id, sid), uploads, "pdf", filename)
+            return media_sources.source_file(sessions.get_owned(db, user.id, sid), "pdf", filename)
         return await session_endpoint(request, read)
 
     @app.api_route("/api/session/{sid}/ocr_figures", methods=["GET", "HEAD"])
     async def ocr_figures(request: Request, sid: str):
-        return await session_endpoint(request, lambda db, user: media_sources.figures(
-            sessions.get_owned(db, user.id, sid), uploads,
-        ))
+        def read(db, user):
+            key = media_sources.figures_key(sessions.get_owned(db, user.id, sid))
+            db.rollback()
+            return media_sources.figures(storage, key)
+        return await session_endpoint(request, read)
 
     @app.post("/api/session/{sid}/add_youtube")
     async def add_youtube(request: Request, sid: str):
         def submit(db, user, body):
             study = sessions.get_owned(db, user.id, sid)
-            return source_uploads.submit_youtube(database, db, study, uploads, read_json(body))
+            return source_uploads.submit_youtube(database, db, study, uploads, read_json(body), storage=storage)
         return await session_endpoint(request, submit, body_loader=_json_body)
 
     @app.post("/api/session/{sid}/ingestion/{job_id}/retry")
     async def retry_youtube(request: Request, sid: str, job_id: str):
         return await session_endpoint(request, lambda db, user: source_uploads.retry_youtube(
-            database, db, user.id, sid, job_id, uploads,
+            database, db, user.id, sid, job_id, uploads, storage=storage,
         ))
 
     @app.api_route("/api/session/{sid}/transcript", methods=["GET", "HEAD"])

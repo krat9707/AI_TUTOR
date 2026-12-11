@@ -140,10 +140,3 @@ def prepare_document(work: Claim, source: Path, uploads: Path) -> PreparedDocume
             (uploads / pdf_name).unlink(missing_ok=True)
         (uploads / figures_name).unlink(missing_ok=True)
         raise
-
-
-def discard_candidates(work: Claim, uploads: Path):
-    # Only this specific attempt's candidates are removed, never a shared cache.
-    prefix = f"{work.sid}_{work.token}"
-    (uploads / f"{prefix}_{work.name}").unlink(missing_ok=True)
-    (uploads / f"{prefix}_figures.json").unlink(missing_ok=True)

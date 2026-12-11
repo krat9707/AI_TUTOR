@@ -1,0 +1,172 @@
+"""S3 integration with disposable databases, buckets, and replica directories."""
+
+import io
+import unittest
+from datetime import timedelta
+from importlib.util import find_spec
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from uuid import uuid4
+
+from axiom.database import Database
+from axiom.models import IngestionJob, StudySession, User, utc_now
+from axiom.s3_storage import S3ObjectStore
+from axiom.services import jobs
+from axiom.storage import LocalObjectStore, SourceSpool, StorageUnavailable, make_storage, sweep_terminal_inputs
+from axiom.storage_transfer import copy_referenced
+from axiom.worker import process_once
+from http_fixture import CSRFClient, client_for, make_app
+
+
+@unittest.skipUnless(find_spec("moto") and find_spec("boto3"), "Install the storage-test dependency group")
+class SharedStorageTests(unittest.TestCase):
+    def setUp(self):
+        import boto3
+        from moto import mock_aws
+
+        self.enterContext(mock_aws())
+        self.session = boto3.Session(aws_access_key_id="fixture", aws_secret_access_key="fixture",
+                                     region_name="us-east-1")
+        self.enterContext(patch("boto3.client", side_effect=self.session.client))
+        self.bucket = "axiom-fixture-private"
+        self.session.client("s3").create_bucket(Bucket=self.bucket)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.config = {
+            "TESTING": True, "SECRET_KEY": "fixture-signed-session",
+            "DATABASE_URL": f"sqlite:///{self.root / 'shared.db'}",
+            "UPLOAD_FOLDER": str(self.root / "web-cache"),
+            "AXIOM_S3_BUCKET": self.bucket, "AXIOM_S3_PREFIX": "cutover", "AXIOM_S3_ENDPOINT_URL": "",
+        }
+        self.app = make_app(self, self.config)
+        self.web = self.enterContext(CSRFClient(self.app, follow_redirects=False))
+        self.worker_dir = self.root / "worker-cache"
+        self.worker_dir.mkdir()
+        self.worker = Database(self.app.state.database.engine.url)
+        self.addCleanup(self.worker.close)
+        self.worker_storage = make_storage(self.worker_dir, self.config)
+        self.addCleanup(self.worker_storage.close)
+        user = {"username": "student", "email": "fixture@example.test", "password": "fixture-password"}
+        self.assertEqual(self.web.post("/api/auth/register", json=user).status_code, 200)
+        created = self.web.post("/api/session/create", json={"topic": "Geometry", "content_type": "pdf"})
+        self.sid = created.json()["sid"]
+        self.route = f"/api/session/{self.sid}"
+
+    def storage(self, prefix="cutover"):
+        return S3ObjectStore(self.bucket, prefix=prefix, client=self.session.client("s3"))
+
+    def upload(self, name, body, *, audio=False):
+        field, endpoint = ("audio", "upload_audio") if audio else ("file", "upload_doc")
+        receipt = self.web.post(f"{self.route}/{endpoint}", files={field: (name, body)},
+                                headers={"Prefer": "respond-async"})
+        self.assertEqual(receipt.status_code, 202, receipt.text)
+        return receipt.json()["job_id"]
+
+    def process(self, job_id):
+        self.assertTrue(process_once(self.worker, str(self.worker_dir), job_id, storage=self.worker_storage))
+        return self.web.get(f"{self.route}/ingestion/{job_id}").json()
+
+    def test_web_worker_and_reader_share_private_media_across_directories(self):
+        pdf = b"%PDF-1.7\nsynthetic handout"
+        job_id = self.upload("lesson.pdf", pdf)
+        staged = SourceSpool.key(job_id)
+        with self.worker_storage.open(staged) as body:
+            self.assertEqual(body.read(), pdf)
+        self.assertFalse((self.root / "web-cache" / staged).exists())
+        ocr = {"pages": [{"index": 0, "markdown": "Geometric proofs", "images": [{"image_base64": "iVBORfixture"}]}]}
+        with patch("axiom.services.document_ingestion.ocr_pdf", return_value=ocr):
+            result = self.process(job_id)
+        self.assertEqual((result["status"], result["result"]["figures"]), ("succeeded", 1))
+        with self.assertRaises(FileNotFoundError):
+            self.worker_storage.stat(staged)
+        filename = result["result"]["pdf_filename"]
+        self.assertFalse((self.worker_dir / filename).exists())
+
+        reader_app = make_app(self, {**self.config, "UPLOAD_FOLDER": str(self.root / "reader-cache")})
+        reader_store = reader_app.state.storage
+        reader = client_for(self, reader_app)
+        reader.cookies.update(self.web.cookies)
+        url = f"{self.route}/pdf/{filename[len(self.sid) + 1:]}"
+        head = reader.head(url)
+        self.assertEqual((head.status_code, head.content, head.headers["content-length"]), (200, b"", str(len(pdf))))
+        response = reader.get(url, headers={"Range": "bytes=0-4"})
+        self.assertEqual((response.status_code, response.content), (206, b"%PDF-"))
+        self.assertEqual(response.headers["content-range"], f"bytes 0-4/{len(pdf)}")
+        suffix = reader.get(url, headers={"Range": "bytes=-7", "If-Range": head.headers["etag"]})
+        self.assertEqual((suffix.status_code, suffix.content), (206, pdf[-7:]))
+        invalid = reader.get(url, headers={"Range": "bytes=2999-"})
+        self.assertEqual((invalid.status_code, invalid.headers["content-range"]), (416, f"bytes */{len(pdf)}"))
+        self.assertEqual(reader.get(url, headers={"If-None-Match": head.headers["etag"]}).status_code, 304)
+        self.assertEqual(reader.get(f"{self.route}/ocr_figures").json()["figures"][0]["page"], 1)
+
+        with reader_app.state.database.transaction() as db:
+            other = User(username="other", email="other@example.test", password="fixture")
+            db.add(other)
+        signed = reader_app.state.cookies.serializer.dumps({"user_id": other.id})
+        with patch.object(reader_store, "stat", side_effect=AssertionError("Storage accessed before authorization")):
+            denied = reader.get(url, headers={"Cookie": f"session={signed}"})
+            self.assertEqual(denied.status_code, 404)
+
+        audio = b"synthetic WAV recording"
+        replacement = self.upload("lecture.wav", audio, audio=True)
+        with (
+            patch("axiom.services.audio_ingestion.transcribe_audio", return_value="Shared transcript"),
+            patch.object(self.worker_storage, "put_file", side_effect=StorageUnavailable),
+        ):
+            retry = self.process(replacement)
+        self.assertEqual((retry["status"], retry["error_code"]), ("queued", "storage_unavailable"))
+        self.assertEqual(reader.get(url).content, pdf)
+        self.assertEqual(self.worker_storage.stat(SourceSpool.key(replacement)).size, len(audio))
+        with self.worker.transaction() as db:
+            db.get(IngestionJob, replacement).available_at = utc_now() - timedelta(seconds=1)
+        with patch("axiom.services.audio_ingestion.transcribe_audio", return_value="Shared transcript"):
+            updated = self.process(replacement)
+        audio_url = updated["result"]["audio_url"]
+        self.assertEqual(reader.get(audio_url, headers={"Range": "bytes=0-8"}).content, b"synthetic")
+        with self.assertRaises(FileNotFoundError):
+            self.worker_storage.stat(filename)
+        self.assertEqual(self.web.post(f"{self.route}/clear_docs").status_code, 200)
+        self.assertEqual(reader.get(audio_url).status_code, 404)
+
+        queued = self.web.post(f"{self.route}/add_youtube", json={"url": "https://youtu.be/dQw4w9WgXcQ"})
+        self.assertEqual(queued.status_code, 202)
+        with (
+            patch("axiom.services.youtube._fetch_yt_transcript", return_value=("Shared captions", "pool")),
+            patch("axiom.services.youtube._fetch_title", return_value="Lecture"),
+        ):
+            status = self.process(queued.json()["job_id"])
+        self.assertEqual(status["status"], "succeeded")
+        self.assertEqual(reader.get(f"{self.route}/transcript").json()["title"], "Lecture")
+
+    def test_copy_verifies_media_and_active_inputs_without_overwriting(self):
+        local = self.root / "old-uploads"
+        local.mkdir()
+        legacy = LocalObjectStore(local)
+        target = self.storage("migration")
+        self.addCleanup(target.close)
+        filename = f"{self.sid}_old.pdf"
+        (local / filename).write_bytes(b"%PDF-old")
+        job_id = str(uuid4())
+        digest, size = SourceSpool(legacy).stage(job_id, io.BytesIO(b"Queued notes"), "txt")
+        with self.worker.transaction() as db:
+            study = db.query(StudySession).filter_by(sid=self.sid).one()
+            study.pdf_filename = filename
+            study.figures_filename = None
+            jobs.enqueue(db, study, job_id, "notes.txt", digest, size)
+
+        self.assertEqual(copy_referenced(self.worker, legacy, target), {"media": 1, "staged": 1})
+        self.assertEqual(copy_referenced(self.worker, legacy, target), {"media": 1, "staged": 1})
+        (local / filename).write_bytes(b"%PDF-new")
+        with self.assertRaises(FileExistsError):
+            target.put_file(filename, local / filename)
+        with self.assertRaisesRegex(RuntimeError, "Destination bytes differ"):
+            copy_referenced(self.worker, legacy, target)
+        with target.open(filename) as body:
+            self.assertEqual(body.read(), b"%PDF-old")
+
+        orphan = str(uuid4())
+        SourceSpool(target).stage(orphan, io.BytesIO(b"Uncommitted input"), "txt")
+        self.assertEqual(sweep_terminal_inputs(self.worker, target, minimum_age=0), 1)
+        self.assertEqual(target.stat(SourceSpool.key(job_id)).size, size)
+        with self.assertRaises(FileNotFoundError):
+            target.stat(SourceSpool.key(orphan))

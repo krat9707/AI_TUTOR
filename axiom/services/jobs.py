@@ -22,6 +22,7 @@ _ERROR_MESSAGES = {
     "invalid_text_encoding": "Text documents must be UTF-8 encoded.",
     "invalid_type": "Only PDF and TXT supported.",
     "missing_or_corrupt_input": "The staged file is unavailable. Upload it again.",
+    "storage_unavailable": "Source storage is unavailable. Please retry.",
     "processing_failed": "Document processing failed. Please retry.",
     "attempts_exhausted": "Source processing could not finish in the retry budget.",
     "transcription_failed": "Audio transcription failed. Check provider credentials or try again.",

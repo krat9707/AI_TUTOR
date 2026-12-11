@@ -8,6 +8,7 @@ from dotenv import load_dotenv
 from .database import Database, database_url
 from .migrations import assert_current, upgrade_database
 from .security import validate_security
+from .storage import storage_options
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -32,6 +33,7 @@ def settings(overrides=None):
         "AVATAR_FOLDER": str(ROOT / "static" / "avatars"),
         "MAX_CONTENT_LENGTH": 32 * 1024 * 1024,
         "TESTING": False,
+        **storage_options(),
     }
     config.update(overrides or {})
     if config["TESTING"] and "AXIOM_ENV" not in (overrides or {}):

@@ -44,9 +44,17 @@ requests = ">=2.31.0"
 sqlalchemy = "^2.0.48"
 numpy = "^2.4.2"
 psycopg = {version = "^3.3.10", extras = ["binary"], optional = true}
+boto3 = {version = ">=1.42,<2", optional = true}
 
 [tool.poetry.extras]
 postgres = ["psycopg"]
+s3 = ["boto3"]
+
+[tool.poetry.group.storage-test]
+optional = true
+
+[tool.poetry.group.storage-test.dependencies]
+moto = {version = ">=5,<6", extras = ["s3"]}
 
 [build-system]
 requires = ["poetry-core"]

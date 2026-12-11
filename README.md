@@ -27,7 +27,7 @@ Axiom uses **Python, FastAPI, and SQLAlchemy** for the backend. FastAPI renders 
 
 1. **Prepare the material.** Axiom extracts text from PDFs, uses OCR for scanned pages when configured, transcribes audio, and fetches YouTube transcripts. [File uploads](axiom/services/uploads.py) · [YouTube transcripts](axiom/services/youtube.py)
 2. **Find relevant passages.** When a student asks about a source, Axiom retrieves relevant excerpts and sends them to the selected model with the question. This is retrieval-augmented generation (RAG). Search uses Cloudflare or Voyage embeddings when available and falls back to BM25 keyword search. [Retrieval](axiom/ai/retrieval.py) · [Tutor prompts](axiom/ai/prompts.yaml)
-3. **Save progress.** SQLAlchemy stores accounts, sessions, notes, and interactions in SQLite by default. PostgreSQL is supported and required for production configuration. Uploaded files and cached indexes are stored on disk so the app can reopen the material later. [Data models](axiom/models.py) · [Session restoration](axiom/services/tutoring.py)
+3. **Save progress.** SQLAlchemy stores accounts, sessions, notes, and interactions in SQLite by default. PostgreSQL is supported and required for production configuration. Study media uses local disk or private S3-compatible storage. [Data models](axiom/models.py) · [Session restoration](axiom/services/tutoring.py)
 
 ## Run locally
 
@@ -78,6 +78,8 @@ poetry run python scripts/test_offline.py
 node --test tests/test_ingestion_client.mjs
 ```
 
+Install `poetry install -E s3 --with storage-test` to include the isolated S3 integration tests. They verify separate web and worker directories, owner-only ranged media reads, publication retries, and the media copy command.
+
 The browser tests verify History filters and account isolation across all six session modes. They cover PDF processing, saved highlights, and the OCR text fallback. They also reopen audio and YouTube material, verify saved summaries, and resume a quota-limited YouTube import from History. The suite uses a temporary SQLite database and runs on Chromium, Firefox, and WebKit.
 
 ```sh
@@ -85,6 +87,8 @@ npm --prefix tests/browser ci --omit=optional --ignore-scripts
 npm --prefix tests/browser exec -- playwright install --only-shell chromium firefox webkit
 npm --prefix tests/browser test
 ```
+
+Run `AXIOM_BROWSER_S3=1 npm --prefix tests/browser test` with the storage test dependencies to exercise the same browser workflows against the S3 emulator.
 
 ### HTTP security configuration
 
@@ -102,6 +106,22 @@ With `initdb` and `pg_ctl` on your PATH, run `poetry run python scripts/test_pos
 
 The relational transfer command `poetry run python -m axiom.migrations copy-sqlite --source /path/to/backup.db` requires an explicitly configured, already-migrated, empty `DATABASE_URL` target. It copies a consistent read-only SQLite snapshot, checks each table's row counts and digests, preserves primary keys/password hashes and refuses a nonempty destination or active ingestion jobs. It does not transfer media or caches; do not perform a live cutover based on relational data alone.
 
-Web and worker must point to the same database and `AXIOM_UPLOAD_DIR` (defaults to the project's `uploads/` path). The current local filesystem spool is private to the service, and not yet a cloud object-store adapter. PDF, text, audio, and YouTube jobs report durable queued/running/succeeded/failed/cancelled status, lease/heartbeat, bounded retries, and source-generation fencing. Upload status is restricted to its owning account and session. Terminal staged inputs are reconciled after a grace period. Published-file garbage collection and migration to private cloud storage are still required. New source cache keys include a full content digest and stable account identity; existing legacy cache records have not been migrated. YouTube links return a job receipt. A worker fetches and indexes the transcript using the account’s current key or the app’s key pool. A quota-limited import can be retried from the same study session after updating the key.
+Web and worker must point to the same database. PDF, text, audio, and YouTube jobs report durable status, use renewable leases and bounded retries, and publish against the current source revision. The owning account can reopen a pending session to follow progress. YouTube quota failures can be retried from the same session after updating the Supadata key.
+
+### Study media storage
+
+By default, both processes use the same `AXIOM_UPLOAD_DIR`, which defaults to `uploads/`. Separate hosts can use the same private bucket and prefix with independent local cache directories.
+
+1. Install `poetry install -E postgres -E s3` for the web and worker.
+2. Configure `AXIOM_S3_BUCKET`, `AXIOM_S3_PREFIX`, and `AWS_DEFAULT_REGION` on both. Set `AXIOM_S3_ENDPOINT_URL` for a compatible service with a custom endpoint. Give each deployment its own prefix.
+3. Use workload credentials with object read, write, and delete access under that prefix and bucket listing scoped to the prefix. Keep the bucket private. Axiom authorizes PDF and audio requests before streaming them through its existing media URLs. [S3 permissions](https://docs.aws.amazon.com/service-authorization/latest/reference/list_s3.html) · [S3 Block Public Access](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html)
+
+For a local-to-bucket cutover, pause web writes and stop workers before copying. With the current database and destination bucket configured, run:
+
+```sh
+poetry run python -m axiom.storage_transfer --source /path/to/current/uploads
+```
+
+The command verifies referenced PDF/audio files, OCR figures, and active job inputs. It checks object size and SHA-256, refuses mismatched existing objects, and can resume a partial copy. Keep the original directory and database snapshot for rollback. After enabling bucket writes, include new bucket objects in any rollback plan. Embedding caches and profile avatars remain local. Cleanup covers terminal staged inputs and replaced or cleared media. Orphans from crashes or failed deletes still need a reconciliation policy.
 
 Liveness: `/health/live`; database readiness: `/health/ready`. These do not measure worker availability or provider health. Do not deploy this interim implementation as a production-ready release.

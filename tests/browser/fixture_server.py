@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from axiom import create_app
 from axiom.database import Database
+from axiom.storage import make_storage
 from axiom.worker import process_once
 
 
@@ -57,11 +58,26 @@ def fixture_transcript(video_id, personal_key):
     )
 
 
+def fixture_storage(stack):
+    if os.getenv("AXIOM_BROWSER_S3") != "1":
+        return {}
+    import boto3
+    from moto import mock_aws
+
+    stack.enter_context(mock_aws())
+    session = boto3.Session(aws_access_key_id="fixture", aws_secret_access_key="fixture", region_name="us-east-1")
+    client = session.client("s3")
+    stack.callback(client.close)
+    client.create_bucket(Bucket="axiom-browser-fixture")
+    stack.enter_context(patch("boto3.client", side_effect=session.client))
+    return {"AXIOM_S3_BUCKET": "axiom-browser-fixture", "AXIOM_S3_PREFIX": "browser", "AXIOM_S3_ENDPOINT_URL": ""}
+
+
 def main():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     with ExitStack() as stack:
         root = Path(stack.enter_context(TemporaryDirectory(prefix="axiom-browser-")))
-        stack.enter_context(patch.dict(os.environ, {"PYTHON_DOTENV_DISABLED": "1"}))
+        stack.enter_context(patch.dict(os.environ, {"PYTHON_DOTENV_DISABLED": "1", "AXIOM_S3_BUCKET": ""}))
         stack.enter_context(patch.object(socket.socket, "connect", deny_network))
         stack.enter_context(patch.object(socket.socket, "connect_ex", deny_network))
         stack.enter_context(patch("axiom.ai.retrieval.embedding_models", return_value={}))
@@ -73,22 +89,28 @@ def main():
         stack.enter_context(patch("axiom.ai.assistant.StudyAssistantHandler.summarize_content",
                                   return_value="## Main idea\n\nKeep both sides **equal**."))
         uploads = str(root / "uploads")
+        storage_config = fixture_storage(stack)
         app = create_app({
             "TESTING": True, "AXIOM_ENV": "test", "SECRET_KEY": secrets.token_hex(32),
             "AXIOM_TRUSTED_HOSTS": ("127.0.0.1:5057",), "UPLOAD_FOLDER": uploads,
             "DATABASE_URL": f"sqlite:///{root / 'fixture.db'}",
+            **storage_config,
         })
         app.add_api_route("/_fixtures/lecture.pdf", fixture_pdf)
         web_database = app.state.database
         stack.callback(web_database.close)
         worker_database = Database(web_database.engine.url)
         stack.callback(worker_database.close)
+        worker_uploads = str(root / "worker-cache") if storage_config else uploads
+        Path(worker_uploads).mkdir(exist_ok=True)
+        worker_storage = make_storage(worker_uploads, app.state.config)
+        stack.callback(worker_storage.close)
 
         stop = threading.Event()
 
         def work():
             while not stop.wait(0.05):
-                process_once(worker_database, uploads)
+                process_once(worker_database, worker_uploads, storage=worker_storage)
 
         worker = threading.Thread(target=work, daemon=True)
         worker.start()
