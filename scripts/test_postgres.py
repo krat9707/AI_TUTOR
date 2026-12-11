@@ -31,7 +31,7 @@ from axiom.database import Database, database_url
 from axiom.migrations import LATEST_VERSION, schema_version, upgrade_database
 from axiom.migrations.transfer import copy_sqlite
 from axiom.models import IngestionJob, Interaction, StudySession, User, utc_now
-from axiom.services import jobs
+from axiom.services import history, jobs
 from axiom.storage import LocalObjectStore, SourceSpool
 from axiom.worker import process_once
 
@@ -82,6 +82,12 @@ class PostgresTests(unittest.TestCase):
 
         self.assertEqual(copy_sqlite(source_path, target),
                          {"user": 1, "study_session": 1, "interaction": 1, "ingestion_job": 1})
+        with target.session() as session:
+            cards = history.page_data(session, session.get(User, 31))["spaces"]
+            self.assertEqual(len(cards), 1)
+            self.assertEqual((cards[0]["title"], cards[0]["type"], cards[0]["messageCount"]),
+                             ("Algebra", "pdf", 1))
+            self.assertNotIn("notes", cards[0])
         self.assertEqual(upgrade_database(target.engine), LATEST_VERSION)
         with self.assertRaisesRegex(RuntimeError, "Target contains"):
             copy_sqlite(source_path, target)

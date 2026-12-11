@@ -42,6 +42,13 @@ jobs:
       - name: Run JavaScript ingestion tests
         run: node --test tests/test_ingestion_client.mjs
 
+      - name: Typecheck and build React pages
+        working-directory: frontend
+        run: |
+          npm ci --ignore-scripts
+          npm run typecheck
+          npm run build
+
       - name: Run PostgreSQL integration tests
         run: |
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
@@ -57,8 +64,9 @@ jobs:
         working-directory: tests/browser
         run: npm test
 
-      - name: Run browser tests with shared object storage
+      - name: Run browser tests with React History and shared object storage
         working-directory: tests/browser
         env:
+          AXIOM_REACT_HISTORY: "1"
           AXIOM_BROWSER_S3: "1"
         run: npm test

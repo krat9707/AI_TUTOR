@@ -49,6 +49,9 @@ logs/
 
 .hf_cache
 
+/frontend/node_modules/
+/static/frontend/
+
 docs/
 *.md
 !/GOALS.md

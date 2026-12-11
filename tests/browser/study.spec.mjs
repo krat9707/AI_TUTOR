@@ -81,13 +81,101 @@ test('History filters six session modes and keeps each account private', async (
   expect((await page.request.get(`/session/${privateId}`)).status()).toBe(404);
 
   const search = page.getByPlaceholder('Search spaces…');
-  await search.fill('Algebra');
+  await search.fill('  ALGEBRA  ');
   await expect(cards).toHaveText(['Algebra notes', 'Algebra lecture']);
   await page.getByRole('button', { name: 'PDF', exact: true }).click();
   await expect(cards).toHaveText(['Algebra notes']);
   await search.fill('private');
   await expect(page.getByText('No spaces match your search.')).toBeVisible();
   await expect(page.locator('#stat-total')).toHaveText('6');
+
+  await search.clear();
+  await expect(cards).toHaveText(['Algebra notes']);
+  await page.getByRole('button', { name: 'All', exact: true }).click();
+  const chat = page.getByRole('link', { name: /Revision/ });
+  await chat.focus();
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(`/chat/${ids[0]}`);
+  await page.goBack();
+  await expect(cards).toHaveText(sessions.toReversed().map(([title]) => title));
+  for (const index of [1, 2]) {
+    await page.getByRole('link', { name: new RegExp(sessions[index][0]) }).click();
+    await expect(page).toHaveURL(`/session/${ids[index]}`);
+    await page.goBack();
+  }
+});
+
+test('History redirects anonymous visitors and links an empty library to the dashboard', async ({ page }) => {
+  await page.goto('/history');
+  await expect(page).toHaveURL('/login');
+  await register(page);
+  await expect(page.getByRole('heading', { name: 'No spaces yet' })).toBeVisible();
+  for (const id of ['total', 'yt', 'other']) await expect(page.locator(`#stat-${id}`)).toHaveText('0');
+  await page.getByRole('link', { name: 'Create your first space' }).click();
+  await expect(page).toHaveURL('/dashboard');
+});
+
+test('React History supports mobile navigation and confirms permanent deletion', async ({ page }) => {
+  test.skip(process.env.AXIOM_REACT_HISTORY !== '1', 'React History rollout');
+  await page.setViewportSize({ width: 320, height: 740 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const headers = await register(page);
+  const title = '</script><p>Long study title ' + 'Geometry'.repeat(12);
+  const sid = await createSession(page, headers, title, 'topic');
+  await page.goto('/history');
+
+  const heading = page.getByRole('heading', { name: 'Study History' });
+  await expect(heading).toBeVisible();
+  await expect(page.locator('.s-topic')).toHaveText(title);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  const card = page.getByRole('link', { name: /Long study title/ });
+  await expect(card).toHaveCSS('transition-duration', '0s');
+  const nav = page.getByRole('navigation', { name: 'Axiom' });
+  await expect(nav.getByRole('link', { name: 'Profile' })).toHaveAttribute('href', '/profile');
+  await expect(nav.getByRole('link', { name: 'Home' })).toHaveAttribute('href', '/');
+  await expect(nav.getByRole('link', { name: 'Dashboard' })).toHaveAttribute('href', '/dashboard');
+  await expect(page.getByRole('link', { name: 'New space' })).toHaveAttribute('href', '/dashboard');
+
+  const open = page.getByRole('button', { name: /Delete .*Long study title/ });
+  await open.focus();
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Delete this space?' });
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(open).toBeFocused();
+  await expect(card).toBeVisible();
+
+  const endpoint = `/api/session/${sid}/delete`;
+  await page.route(endpoint, route => route.fulfill({ status: 503, json: { ok: false } }));
+  await open.click();
+  const confirm = dialog.getByRole('button', { name: 'Delete space' });
+  await confirm.click();
+  await expect(dialog.getByRole('alert')).toHaveText('Could not delete this space. Try again.');
+  await expect(page.locator('#stat-total')).toHaveText('1');
+  await page.unroute(endpoint);
+
+  const deleted = page.waitForResponse(response => response.url().endsWith(endpoint));
+  await confirm.click();
+  const result = await deleted;
+  expect(result.status()).toBe(200);
+  expect(result.request().method()).toBe('DELETE');
+  expect(await result.request().headerValue('X-CSRF-Token')).toBe(headers['X-CSRF-Token']);
+  await expect(dialog).toBeHidden();
+  await expect(heading).toBeFocused();
+  await expect(page.getByRole('status')).toContainText('Deleted');
+  await expect(page.getByRole('heading', { name: 'No spaces yet' })).toBeVisible();
+  await expect(page.locator('#stat-total')).toHaveText('0');
+  expect((await page.request.get(`/session/${sid}`)).status()).toBe(404);
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'No spaces yet' })).toBeVisible();
+  await nav.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page).toHaveURL('/');
+  await page.goto('/history');
+  await expect(page).toHaveURL('/login');
+  expect(errors).toEqual([]);
 });
 
 test('PDF upload survives reopen with correctly placed highlights and OCR fallback', async ({ context, page }) => {

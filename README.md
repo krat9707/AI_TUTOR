@@ -71,6 +71,18 @@ FastAPI handles the web application, including pages, static assets, Google sign
 
 `AXIOM_TUTOR_CONCURRENCY` controls concurrent native generation requests per ASGI process. Its default is 8. Tutor requests return their database connection before calling providers. Generated writes reacquire a connection and check that the source revision is still current.
 
+## React History preview
+
+Use Node.js 24 or later to build the frontend and opt into React at `/history`.
+
+```sh
+npm --prefix frontend ci
+npm --prefix frontend run build
+AXIOM_REACT_HISTORY=1 poetry run python run.py
+```
+
+FastAPI serves the generated assets from `static/frontend/`. Restart Axiom after rebuilding or changing the flag. Set `AXIOM_REACT_HISTORY=0` to switch back to the previous History page with the same saved spaces.
+
 ## Tests
 
 ```sh
@@ -88,11 +100,11 @@ npm --prefix tests/browser exec -- playwright install --only-shell chromium fire
 npm --prefix tests/browser test
 ```
 
-Run `AXIOM_BROWSER_S3=1 npm --prefix tests/browser test` with the storage test dependencies to exercise the same browser workflows against the S3 emulator.
+After building the frontend, run `AXIOM_REACT_HISTORY=1 npm --prefix tests/browser test` to exercise the React version, including mobile navigation, reduced motion, and space deletion. Add `AXIOM_BROWSER_S3=1` with the storage test dependencies to exercise the same workflows against the S3 emulator.
 
 ### HTTP security configuration
 
-Local development defaults to `AXIOM_ENV=development`. Production must explicitly set `AXIOM_ENV=production`, a strong stable `SECRET_KEY`, comma-separated exact `AXIOM_TRUSTED_HOSTS` and HTTPS ingress. If Google sign-in is enabled, specify the registered trusted HTTPS `GOOGLE_REDIRECT_URI`. State-changing browser API requests use `X-CSRF-Token` from the page's meta tag and the shared `axiomFetch` helper. Reload a page after authentication changes to obtain its new session token. The controls are preliminary. See the [release gates](GOALS.md) for remaining work.
+Local development defaults to `AXIOM_ENV=development`. Production must explicitly set `AXIOM_ENV=production`, a strong stable `SECRET_KEY`, comma-separated exact `AXIOM_TRUSTED_HOSTS` and HTTPS ingress. If Google sign-in is enabled, specify the registered trusted HTTPS `GOOGLE_REDIRECT_URI`. State-changing browser API requests send the page's `X-CSRF-Token` to the same origin. Reload a page after authentication changes to obtain its new token. The controls are preliminary. See the [release gates](GOALS.md) for remaining work.
 
 ### Database configuration
 

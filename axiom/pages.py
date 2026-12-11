@@ -10,10 +10,11 @@ from starlette.templating import Jinja2Templates
 
 from .ai.providers import available_models
 from .config import ROOT
+from .frontend import FrontendUnavailable, frontend_entry
 from .markdown import render_session_markdown
 from .models import Interaction, StudySession
 from .security import csrf_token
-from .services import accounts, sessions
+from .services import accounts, history as study_history, sessions
 from .services.errors import ServiceError
 
 
@@ -104,9 +105,22 @@ def register_pages(app, database, cookies):
     @app.api_route("/history", methods=["GET", "HEAD"])
     def history(request: Request):
         login = cookies.open(request.cookies.get(cookies.name))
-        return logged_in(request, login, lambda db, user: render(
-            request, login, "history.html", user=user, sessions=db.scalars(session_list(db, user.id)).all(),
-        ))
+
+        def view(db, user):
+            if not app.state.config["AXIOM_REACT_HISTORY"]:
+                return render(request, login, "history.html", user=user,
+                              sessions=db.scalars(session_list(db, user.id)).all())
+            try:
+                entry = frontend_entry("src/pages/history.tsx")
+            except FrontendUnavailable:
+                return cookies.save(login, PlainTextResponse(
+                    "History is temporarily unavailable. The frontend build is missing.",
+                    status_code=503,
+                ))
+            return render(request, login, "history_react.html", entry=entry,
+                          history=study_history.page_data(db, user))
+
+        return logged_in(request, login, view)
 
     @app.api_route("/profile", methods=["GET", "HEAD"])
     def profile(request: Request):
