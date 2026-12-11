@@ -1,7 +1,19 @@
 """Transport-independent validated request contracts."""
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+
+from .services.errors import ServiceError
+
+
+def validate_payload(model, payload):
+    try:
+        return model.model_validate(payload)
+    except ValidationError as error:
+        # Return field names only because raw validation errors can contain secrets.
+        fields = ", ".join(str(item["loc"][0]) for item in error.errors(include_input=False, include_context=False)
+                           if item["loc"])
+        raise ServiceError(f"Invalid request fields: {fields}" if fields else "Invalid JSON request") from None
 
 
 class InputModel(BaseModel):

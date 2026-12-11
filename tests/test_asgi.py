@@ -12,6 +12,7 @@ import httpx
 from sqlalchemy import text
 
 from axiom import create_app
+from axiom.ai.assistant import StudyAssistantHandler
 from axiom.models import IngestionJob, Interaction, StudySession, User
 from axiom.services import jobs
 from axiom.worker import process_once
@@ -288,3 +289,61 @@ class ASGITests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(saved.status_code, 200)
             result = await self.client.get(f"{path}/annotations", headers=headers)
             self.assertEqual(result.json(), {"ok": True, "annotations": [annotation]})
+
+    async def test_native_chat_protects_and_persists_generated_messages(self):
+        with self.database.transaction() as db:
+            owner = User(username="owner", email="owner@example.test", password="fixture-hash")
+            other = User(username="other", email="other@example.test", password="fixture-hash")
+            study = StudySession(user=owner, topic="Equations", content_type="chat")
+            db.add_all([study, other])
+
+        path = f"/api/session/{study.sid}/thread/fixture-thread"
+        headers = self.credentials(owner)
+        reply = "## Inverse operations\n\n- Use **subtraction**."
+        body = {"message": "How do I isolate x?", "history": [{"role": "user", "content": "Prior question"}]}
+
+        def unexpected_flask_route(**kwargs):
+            self.fail("ASGI tutor request reached a Flask view")
+
+        with (
+            patch.dict(self.flask_app.view_functions, dict.fromkeys(
+                ("api_chat_message", "api_thread_messages", "api_summarize"), unexpected_flask_route,
+            )),
+            patch.object(StudyAssistantHandler, "get_tutoring") as generate,
+            patch.object(StudyAssistantHandler, "summarize_content") as summarize,
+        ):
+            no_csrf = await self.client.post(f"{path}/chat", json=body, headers={"Cookie": headers["Cookie"]})
+            self.assertEqual(no_csrf.status_code, 403)
+            foreign = await self.client.post(f"{path}/chat", json=body, headers=self.credentials(other))
+            self.assertEqual(foreign.status_code, 404)
+            malformed = await self.client.post(f"{path}/chat", json={"message": []}, headers=headers)
+            self.assertEqual(malformed.status_code, 400)
+            generate.assert_not_called()
+
+            generate.side_effect = RuntimeError("private provider diagnostics")
+            failed = await self.client.post(f"{path}/chat", json=body, headers=headers)
+            self.assertEqual((failed.status_code, failed.json()), (502, {
+                "ok": False, "error": "Tutor request failed. Please retry.",
+            }))
+            summarize.side_effect = RuntimeError("private provider diagnostics")
+            failed_summary = await self.client.post(f"/api/session/{study.sid}/summarize", headers=headers)
+            self.assertEqual((failed_summary.status_code, failed_summary.json()), (500, {
+                "ok": False, "error": "Study request failed. Please retry.",
+            }))
+            with self.database.session() as db:
+                self.assertEqual(db.query(Interaction).count(), 0)
+                self.assertEqual(db.get(StudySession, study.id).summary, "")
+
+            generate.side_effect = None
+            generate.return_value = reply
+            sent = await self.client.post(f"{path}/chat", json=body, headers=headers)
+            self.assertEqual(sent.status_code, 200)
+            generate.assert_called_with(student_question=body["message"], context="Student: Prior question")
+            self.assertEqual(sent.json()["thread_name"], body["message"])
+            self.assertIn("<strong>subtraction</strong>", sent.json()["result_html"])
+
+            history = await self.client.get(f"{path}/messages", headers=headers)
+            self.assertEqual(history.json(), {"ok": True, "messages": [
+                {"role": "user", "content": body["message"]},
+                {"role": "assistant", "kind": "chat", "content": reply, "content_html": sent.json()["result_html"]},
+            ]})

@@ -15,11 +15,11 @@ from werkzeug.sansio.utils import get_host
 
 from . import create_app
 from .health import database_ready
-from .schemas import NotesRequest, SessionCreateRequest
+from .schemas import NotesRequest, SessionCreateRequest, validate_payload
 from .security import csrf_rejection, security_headers
 from .services import accounts, documents, jobs, sessions
 from .services.errors import ServiceError
-from .web_input import validate_payload
+from .tutor_routes import TUTOR_ROUTES
 
 
 class _StreamingInput(RawIOBase):
@@ -295,6 +295,33 @@ def asgi_from_flask(flask_app):
     @app.post("/api/session/{sid}/annotations")
     async def save_annotations(request: Request, sid: str):
         return await session_endpoint(request, save_document_annotations, sid, body_loader=_json_body)
+
+    def tutor_view(route):
+        async def handle(request: Request):
+            sid = request.path_params["sid"]
+            tid = request.path_params.get("tid")
+
+            def operate(db, user, body=None):
+                def read_json(*, silent):
+                    if body is None:
+                        if silent:
+                            return None
+                        raise UnsupportedMediaType()
+                    try:
+                        return flask_app.json.loads(body)
+                    except ValueError:
+                        if silent:
+                            return None
+                        raise BadRequest() from None
+
+                return route.run(db, user, uploads, sid, tid, read_json)
+
+            return await session_endpoint(request, operate, body_loader=_json_body if route.body else None)
+        return handle
+
+    for route in TUTOR_ROUTES:
+        methods = ["GET", "HEAD"] if route.method == "GET" else [route.method]
+        app.add_api_route(route.path, tutor_view(route), methods=methods, name=route.endpoint)
 
     app.mount("/", bridge)
     return app

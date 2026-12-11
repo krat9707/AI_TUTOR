@@ -14,7 +14,7 @@ def create_app(config=None):
     from .security import configure_security
     from .services.errors import ServiceError
     from .web_db import db
-    from .routes import account, chat, documents, pages, sessions, study, youtube
+    from .routes import account, documents, pages, sessions, study, youtube
 
     load_dotenv()
     root = Path(__file__).resolve().parent.parent
@@ -62,7 +62,7 @@ def create_app(config=None):
         os.makedirs(app.config["UPLOAD_FOLDER"], exist_ok=True)
         db.init_app(app, database)
         app.add_template_filter(render_session_markdown, "session_markdown")
-        for module in (pages, account, sessions, chat, documents, youtube, study):
+        for module in (pages, account, sessions, documents, youtube, study):
             module.register_routes(app)
     except BaseException:
         database.close()
