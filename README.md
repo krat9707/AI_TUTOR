@@ -66,6 +66,14 @@ poetry run python scripts/test_offline.py
 node --test tests/test_ingestion_client.mjs
 ```
 
+The browser tests verify History filters and account isolation across all six session modes. They also cover PDF upload, worker processing, saved highlights, and the OCR text fallback. They use a temporary SQLite database and run on Chromium, Firefox, and WebKit.
+
+```sh
+npm --prefix tests/browser ci --omit=optional --ignore-scripts
+npm --prefix tests/browser exec -- playwright install --only-shell chromium firefox webkit
+npm --prefix tests/browser test
+```
+
 ### HTTP security configuration
 
 Local development defaults to `AXIOM_ENV=development`. Production must explicitly set `AXIOM_ENV=production`, a strong stable `SECRET_KEY`, comma-separated exact `AXIOM_TRUSTED_HOSTS` and HTTPS ingress. If Google sign-in is enabled, specify the registered trusted HTTPS `GOOGLE_REDIRECT_URI`. State-changing browser API requests use `X-CSRF-Token` from the page's meta tag and the shared `axiomFetch` helper. Reload a page after authentication changes to obtain its new session token. These controls are preliminary; the deployment is not yet production-ready. See `docs/architecture/implementation-checkpoints.md` for verified changes and unresolved release gates.

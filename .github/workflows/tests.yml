@@ -46,3 +46,13 @@ jobs:
         run: |
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
           poetry run python scripts/test_postgres.py
+
+      - name: Install browser test dependencies
+        working-directory: tests/browser
+        run: |
+          npm ci --omit=optional --ignore-scripts
+          npx playwright install --with-deps --only-shell chromium firefox webkit
+
+      - name: Run browser tests
+        working-directory: tests/browser
+        run: npm test
