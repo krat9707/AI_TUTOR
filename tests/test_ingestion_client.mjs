@@ -23,13 +23,14 @@ function client(responses) {
   return {context, calls};
 }
 
-test('submit uses CSRF and async preference, then reads durable job result', async () => {
+test('audio submit uses CSRF and async preference, then reads durable job result', async () => {
   const {context, calls} = client([[202, {job_id: 'job-fixture'}], [200, {status: 'queued'}], [200, {status: 'running'}], [200, {status: 'succeeded', result: {ok: true, chunks: 3}}]]);
   const statuses = [];
-  const result = await context.axiomSubmitDocument('sid-fixture', {}, status => statuses.push(status));
+  const result = await context.axiomSubmitUpload('sid-fixture', 'upload_audio', {}, status => statuses.push(status));
   assert.equal(result.chunks, 3);
   assert.deepEqual(statuses, ['queued', 'running', 'succeeded']);
   assert.equal(calls[0].options.method, 'POST');
+  assert.match(calls[0].url, /\/upload_audio$/);
   assert.equal(calls[0].options.headers.get('Prefer'), 'respond-async');
   assert.equal(calls[0].options.headers.get('X-CSRF-Token'), 'fixture-csrf');
   assert.equal(calls[1].options.method, 'GET');
@@ -39,7 +40,7 @@ test('submit uses CSRF and async preference, then reads durable job result', asy
 
 test('failed job returns a failure instead of pretending the upload succeeded', async () => {
   const {context, calls} = client([[202, {job_id: 'job-fixture'}], [200, {status: 'failed', error: 'Invalid document'}]]);
-  const result = await context.axiomSubmitDocument('sid-fixture', {});
+  const result = await context.axiomSubmitUpload('sid-fixture', 'upload_doc', {});
   assert.equal(result.ok, false);
   assert.equal(result.error, 'Invalid document');
   assert.equal(calls.length, 2);

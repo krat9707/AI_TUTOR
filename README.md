@@ -25,7 +25,7 @@ Say you’re studying for a database exam. Upload your PDF lecture notes, select
 
 Axiom uses **Python, FastAPI, and SQLAlchemy** for the backend. FastAPI renders **Jinja** templates and serves static assets. **JavaScript** handles browser interactions, and **PDF.js** displays documents.
 
-1. **Prepare the material.** Axiom extracts text from PDFs, uses OCR for scanned pages when configured, transcribes audio, and fetches YouTube transcripts. [File uploads](axiom/services/documents.py) · [YouTube transcripts](axiom/services/youtube.py)
+1. **Prepare the material.** Axiom extracts text from PDFs, uses OCR for scanned pages when configured, transcribes audio, and fetches YouTube transcripts. [File uploads](axiom/services/uploads.py) · [YouTube transcripts](axiom/services/youtube.py)
 2. **Find relevant passages.** When a student asks about a source, Axiom retrieves relevant excerpts and sends them to the selected model with the question. This is retrieval-augmented generation (RAG). Search uses Cloudflare or Voyage embeddings when available and falls back to BM25 keyword search. [Retrieval](axiom/ai/retrieval.py) · [Tutor prompts](axiom/ai/prompts.yaml)
 3. **Save progress.** SQLAlchemy stores accounts, sessions, notes, and interactions in SQLite by default. PostgreSQL is supported and required for production configuration. Uploaded files and cached indexes are stored on disk so the app can reopen the material later. [Data models](axiom/models.py) · [Session restoration](axiom/services/tutoring.py)
 
@@ -49,13 +49,13 @@ poetry run python -m axiom.migrations upgrade
 poetry run python run.py
 ```
 
-Start the document worker in another terminal in the same project:
+Start the ingestion worker in another terminal in the same project:
 
 ```sh
 poetry run python -m axiom.worker
 ```
 
-PDF uploads and pasted/uploaded text use this worker. The browser shows job progress and can reopen a pending session after a refresh.
+PDF, audio, and pasted or uploaded text use this worker. The browser shows job progress and can reopen a pending session after a refresh.
 
 Open Axiom in your browser and create an account to reach the dashboard. [Open the local app](http://127.0.0.1:5000)
 
@@ -98,10 +98,10 @@ PostgreSQL uses the `postgresql+psycopg://` dialect. Install the locked driver w
 
 With `initdb` and `pg_ctl` on your PATH, run `poetry run python scripts/test_postgres.py` to rehearse the transfer on a disposable local cluster. The rehearsal checks schema upgrades, transfer rollback, saved content, and new records after migration. It also checks PostgreSQL concurrency during generation.
 
-### Migration rehearsal and document jobs
+### Migration rehearsal and source jobs
 
 The relational transfer command `poetry run python -m axiom.migrations copy-sqlite --source /path/to/backup.db` requires an explicitly configured, already-migrated, empty `DATABASE_URL` target. It copies a consistent read-only SQLite snapshot, checks each table's row counts and digests, preserves primary keys/password hashes and refuses a nonempty destination or active ingestion jobs. It does not transfer media or caches; do not perform a live cutover based on relational data alone.
 
-Web and worker must point to the same database and `AXIOM_UPLOAD_DIR` (defaults to the project's `uploads/` path). The current local filesystem spool is private to the service, and not yet a cloud object-store adapter. PDF/TXT jobs report durable queued/running/succeeded/failed/cancelled status, lease/heartbeat, bounded retries, and source-generation fencing. Upload status is restricted to its owning account and session. Terminal staged inputs are reconciled after a grace period. Published-file garbage collection and migration to private cloud storage are still required. New source cache keys include a full content digest and stable account identity; existing legacy cache records have not been migrated. Audio/YouTube use fenced source replacement but remain synchronous.
+Web and worker must point to the same database and `AXIOM_UPLOAD_DIR` (defaults to the project's `uploads/` path). The current local filesystem spool is private to the service, and not yet a cloud object-store adapter. PDF, text, and audio jobs report durable queued/running/succeeded/failed/cancelled status, lease/heartbeat, bounded retries, and source-generation fencing. Upload status is restricted to its owning account and session. Terminal staged inputs are reconciled after a grace period. Published-file garbage collection and migration to private cloud storage are still required. New source cache keys include a full content digest and stable account identity; existing legacy cache records have not been migrated. YouTube uses fenced source replacement within its request.
 
 Liveness: `/health/live`; database readiness: `/health/ready`. These do not measure worker availability or provider health. Do not deploy this interim implementation as a production-ready release.

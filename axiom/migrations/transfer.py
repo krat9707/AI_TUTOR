@@ -90,7 +90,7 @@ def copy_sqlite(source_path: Path, target: Database) -> dict[str, int]:
                 elif destination.dialect.name == "postgresql":
                     destination.execute(text('LOCK TABLE "user", study_session, interaction, ingestion_job IN ACCESS EXCLUSIVE MODE'))
                 if origin.execute(select(IngestionJob.id).where(IngestionJob.status.in_(("queued", "running"))).limit(1)).first():
-                    raise RuntimeError("Drain active document jobs before copying; staged inputs require their own media migration")
+                    raise RuntimeError("Drain active ingestion jobs before copying; staged inputs require their own media migration")
                 for table in _TABLES:
                     if destination.execute(select(table.c.id).limit(1)).first():
                         raise RuntimeError("Target contains existing records; refusing to overwrite or merge")

@@ -2,12 +2,14 @@
 import json
 from dataclasses import dataclass
 from datetime import timedelta
+from pathlib import Path
 from uuid import uuid4
 
 from sqlalchemy import and_, or_, select, text, update
 from sqlalchemy.orm import Session
 
 from ..database import Database
+from ..media import AUDIO_TYPES
 from ..models import IngestionJob, StudySession, User, utc_now
 from .errors import ServiceError
 
@@ -21,8 +23,10 @@ _ERROR_MESSAGES = {
     "invalid_type": "Only PDF and TXT supported.",
     "missing_or_corrupt_input": "The staged file is unavailable. Upload it again.",
     "processing_failed": "Document processing failed. Please retry.",
-    "attempts_exhausted": "Document processing could not finish in the retry budget.",
-    "superseded": "The document was replaced or cleared.",
+    "attempts_exhausted": "Source processing could not finish in the retry budget.",
+    "transcription_failed": "Audio transcription failed. Check provider credentials or try again.",
+    "audio_processing_failed": "Audio processing failed. Please retry.",
+    "superseded": "The source was replaced or cleared.",
 }
 
 
@@ -35,6 +39,7 @@ class Claim:
     owner_identity: str
     generation: int
     name: str
+    title: str
     digest: str
     size: int
     token: str
@@ -53,10 +58,14 @@ def supersede(db: Session, study: StudySession) -> int:
     return generation
 
 
-def enqueue(db: Session, study: StudySession, job_id: str, name: str, digest: str, size: int) -> IngestionJob:
+def is_audio(name):
+    return Path(name).suffix.lower().lstrip(".") in AUDIO_TYPES
+
+
+def enqueue(db: Session, study: StudySession, job_id: str, name: str, digest: str, size: int, *, title="") -> IngestionJob:
     generation = supersede(db, study)
     job = IngestionJob(id=job_id, session_id=study.id, generation=generation,
-                       input_name=name, input_digest=digest, input_size=size)
+                       input_name=name, input_title=title, input_digest=digest, input_size=size)
     db.add(job)
     db.flush()
     return job
@@ -110,7 +119,7 @@ def claim(database: Database, job_id: str | None = None) -> Claim | None:
         job.updated_at = now
         owner = db.get(User, study.user_id)
         return Claim(job.id, study.id, study.sid, study.user_id, owner.uid if owner and owner.uid else study.sid, job.generation,
-                     job.input_name, job.input_digest, job.input_size, job.lease_token, job.attempts)
+                     job.input_name, job.input_title, job.input_digest, job.input_size, job.lease_token, job.attempts)
 
 
 def renew(database: Database, work: Claim) -> bool:

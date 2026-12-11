@@ -1,4 +1,4 @@
-"""Local private document spool; the object-store service boundary for ingestion.
+"""Local private source spool; the object-store service boundary for ingestion.
 
 The filesystem implementation is for local development/shared mounted storage.
 It is not a substitute for private cloud object storage across independent hosts.
@@ -26,7 +26,8 @@ def write_bytes_atomically(path: Path, content: bytes):
         if temporary is not None:
             temporary.unlink(missing_ok=True)
 
-class LocalDocumentSpool:
+
+class LocalSourceSpool:
     def __init__(self, uploads):
         self.root = Path(uploads).resolve() / ".ingestion"
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -36,7 +37,8 @@ class LocalDocumentSpool:
             raise ValueError("Invalid job identifier")
         return self.root / f"{job_id}.source"
 
-    def stage(self, job_id: str, stream, extension: str) -> tuple[str, int]:
+    def stage(self, job_id: str, stream, extension: str, *, maximum=MAX_DOCUMENT_BYTES,
+              source_label="Document") -> tuple[str, int]:
         """Write a bounded, private immutable input before creating its durable job."""
         digest = hashlib.sha256()
         n = 0
@@ -46,12 +48,12 @@ class LocalDocumentSpool:
                 temporary = Path(f.name)
                 while block := stream.read(1024 * 1024):
                     n += len(block)
-                    if n > MAX_DOCUMENT_BYTES:
-                        raise ServiceError("Document exceeds upload limit", 413)
+                    if n > maximum:
+                        raise ServiceError(f"{source_label} exceeds upload limit", 413)
                     digest.update(block)
                     f.write(block)
             if n == 0:
-                raise ServiceError("Empty document")
+                raise ServiceError(f"Empty {source_label.lower()}")
             if extension == "pdf":
                 with temporary.open("rb") as contents:
                     if b"%PDF-" not in contents.read(1024):
@@ -86,7 +88,7 @@ def sweep_terminal_inputs(database, upload_dir: str, *, minimum_age: int = 3600,
     import time
     from .models import IngestionJob
 
-    spool = LocalDocumentSpool(upload_dir)
+    spool = LocalSourceSpool(upload_dir)
     cutoff = time.time() - minimum_age
     checked = removed = 0
     with database.session() as db:

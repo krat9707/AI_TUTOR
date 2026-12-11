@@ -32,7 +32,7 @@ from axiom.migrations import LATEST_VERSION, schema_version, upgrade_database
 from axiom.migrations.transfer import copy_sqlite
 from axiom.models import IngestionJob, Interaction, StudySession, User, utc_now
 from axiom.services import jobs
-from axiom.storage import LocalDocumentSpool
+from axiom.storage import LocalSourceSpool
 from axiom.worker import process_once
 
 
@@ -137,10 +137,10 @@ class PostgresTests(unittest.TestCase):
         upgrade_database(database.engine)
 
         uploads = str(self.directory / "queue-uploads")
-        spool = LocalDocumentSpool(uploads)
+        spool = LocalSourceSpool(uploads)
         expired_id, ready_id = str(uuid4()), str(uuid4())
         lesson = "Synthetic geometry lesson"
-        digest, size = spool.stage(ready_id, BytesIO(lesson.encode()), "txt")
+        digest, size = spool.stage(ready_id, BytesIO(b"synthetic audio fixture"), "wav")
         with database.transaction() as session:
             owner = User(username="fixture", email="fixture@example.test", password="fixture-hash")
             earlier = StudySession(user=owner, topic="Earlier upload", raw_text="Keep this source")
@@ -152,17 +152,22 @@ class PostgresTests(unittest.TestCase):
             expired.attempts = jobs.MAX_ATTEMPTS
             expired.lease_token = str(uuid4())
             expired.lease_until = utc_now() - timedelta(seconds=1)
-            jobs.enqueue(session, later, ready_id, "lesson.txt", digest, size)
+            jobs.enqueue(session, later, ready_id, "lesson.wav", digest, size, title="Geometry recording")
 
         with database.transaction() as lock_holder:
             lock_holder.get(IngestionJob, expired_id, with_for_update=True)
-            with patch("axiom.ai.retrieval.embedding_models", return_value={}):
+            with (
+                patch("axiom.ai.retrieval.embedding_models", return_value={}),
+                patch("axiom.services.audio_ingestion.transcribe_audio", return_value=lesson),
+            ):
                 self.assertTrue(process_once(database, uploads))
             self.assertFalse(spool.path(ready_id).exists())
             with database.session() as session:
                 ready = session.get(IngestionJob, ready_id)
                 self.assertEqual((ready.status, ready.attempts), ("succeeded", 1))
-                self.assertEqual(session.get(StudySession, later.id).raw_text, lesson)
+                study = session.get(StudySession, later.id)
+                self.assertEqual((study.raw_text, study.content_type, study.topic),
+                                 (lesson, "audio", "Geometry recording"))
                 self.assertEqual(session.get(IngestionJob, expired_id).status, "running")
 
         self.assertFalse(process_once(database, uploads))

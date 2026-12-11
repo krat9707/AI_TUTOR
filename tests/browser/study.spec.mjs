@@ -155,7 +155,6 @@ test('PDF upload survives reopen with correctly placed highlights and OCR fallba
 
 test('Audio and YouTube material reopen with the player, transcript, and saved summary', async ({ page }) => {
   const headers = await register(page);
-  const audioSid = await createSession(page, headers, 'Sound waves', 'audio');
   const videoSid = await createSession(page, headers, 'Equations lecture', 'youtube');
   const pcmLength = 16000;
   const wave = Buffer.alloc(44 + pcmLength);
@@ -171,11 +170,16 @@ test('Audio and YouTube material reopen with the player, transcript, and saved s
   wave.writeUInt16LE(16, 34);
   wave.write('data', 36);
   wave.writeUInt32LE(pcmLength, 40);
-  const audio = await page.request.post(`/api/session/${audioSid}/upload_audio`, {
-    headers, multipart: { audio: { name: 'lecture.wav', mimeType: 'audio/wav', buffer: wave }, title: 'Sound waves' },
-  });
-  await expect(audio).toBeOK();
-  const { audio_url: audioUrl } = await audio.json();
+  await page.goto('/dashboard');
+  await page.locator('.source-btn[onclick*="modal-audio"]').click();
+  await page.locator('#audio-file-picker').setInputFiles({ name: 'lecture.wav', mimeType: 'audio/wav', buffer: wave });
+  await page.locator('#audio-title').fill('Sound waves');
+  const receipt = page.waitForResponse(response => response.url().endsWith('/upload_audio'));
+  await page.locator('#audio-go-btn').click();
+  const audio = await receipt;
+  expect(audio.status()).toBe(202);
+  await expect(page.locator('#session-audio')).toBeAttached();
+  const audioUrl = await page.locator('#session-audio').getAttribute('src');
   const video = await page.request.post(`/api/session/${videoSid}/add_youtube`, {
     headers, data: { url: 'https://youtu.be/dQw4w9WgXcQ' },
   });
@@ -185,6 +189,8 @@ test('Audio and YouTube material reopen with the player, transcript, and saved s
   await page.getByRole('link', { name: /Sound waves/ }).click();
   await expect(page.locator('#session-audio')).toHaveAttribute('src', audioUrl);
   await expect(page.getByText('Sound waves travel through a medium.')).toBeVisible();
+  await page.locator('#session-audio').evaluate(audio => audio.dispatchEvent(new Event('error')));
+  await expect(page.getByRole('link', { name: 'Download audio' })).toHaveAttribute('href', new RegExp(`${audioUrl}$`));
   const media = await page.request.get(audioUrl, { headers: { Range: 'bytes=0-3' } });
   expect(media.status()).toBe(206);
   expect((await media.body()).toString()).toBe('RIFF');

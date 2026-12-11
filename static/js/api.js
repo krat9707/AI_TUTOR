@@ -66,11 +66,11 @@ async function axiomWaitForIngestion(sid, jobId, onStatus) {
     try {
       const response = await axiomFetch(`/api/session/${encodeURIComponent(sid)}/ingestion/${encodeURIComponent(jobId)}`);
       const data = await response.json();
-      if ([401, 403, 404].includes(response.status)) return {ok: false, error: data.error || 'Document status unavailable.'};
+      if ([401, 403, 404].includes(response.status)) return {ok: false, error: data.error || 'Processing status unavailable.'};
       if (response.ok) {
         onStatus?.(data.status);
-        if (data.status === 'succeeded') return data.result || {ok: false, error: 'Document result unavailable.'};
-        if (['failed', 'cancelled'].includes(data.status)) return {ok: false, error: data.error || 'Document processing failed.'};
+        if (data.status === 'succeeded') return data.result || {ok: false, error: 'Processing result unavailable.'};
+        if (['failed', 'cancelled'].includes(data.status)) return {ok: false, error: data.error || 'Processing failed.'};
       }
     } catch (_) { /* A transient network error does not cancel the durable job. */ }
     await new Promise(resolve => setTimeout(resolve, delay));
@@ -79,8 +79,8 @@ async function axiomWaitForIngestion(sid, jobId, onStatus) {
   return {ok: false, pending: true, error: 'Processing continues in the background. Reopen the session from History.'};
 }
 
-async function axiomSubmitDocument(sid, formData, onStatus) {
-  const response = await axiomFetch(`/api/session/${encodeURIComponent(sid)}/upload_doc`, {
+async function axiomSubmitUpload(sid, endpoint, formData, onStatus) {
+  const response = await axiomFetch(`/api/session/${encodeURIComponent(sid)}/${endpoint}`, {
     method: 'POST', body: formData, headers: {'Prefer': 'respond-async'}
   });
   const data = await response.json();

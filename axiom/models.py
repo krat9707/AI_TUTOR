@@ -83,13 +83,14 @@ class Interaction(Base):
 
 
 class IngestionJob(Base):
-    """A durable, leased document-ingestion task. No user credentials in payloads."""
+    """A durable, leased source-ingestion task."""
     __tablename__ = "ingestion_job"
     id = Column(String(36), primary_key=True)
     session_id = Column(Integer, ForeignKey("study_session.id", ondelete="CASCADE"), nullable=False)
     generation = Column(Integer, nullable=False)
     status = Column(String(20), nullable=False, default="queued")
     input_name = Column(String(200), nullable=False)
+    input_title = Column(String(200), nullable=False, default="")
     input_digest = Column(String(64), nullable=False)
     input_size = Column(Integer, nullable=False)
     attempts = Column(Integer, nullable=False, default=0)

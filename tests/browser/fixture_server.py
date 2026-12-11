@@ -58,7 +58,7 @@ def main():
         stack.enter_context(patch.object(socket.socket, "connect_ex", deny_network))
         stack.enter_context(patch("axiom.ai.retrieval.embedding_models", return_value={}))
         stack.enter_context(patch("axiom.services.document_ingestion.ocr_pdf", return_value=None))
-        stack.enter_context(patch("axiom.services.media_sources.transcribe_audio",
+        stack.enter_context(patch("axiom.services.audio_ingestion.transcribe_audio",
                                   return_value="Sound waves travel through a medium."))
         stack.enter_context(patch("axiom.services.youtube._fetch_yt_transcript", return_value=(
             {"content": [{"text": "An equation balances both sides.", "offset": 2400}]}, "pool",

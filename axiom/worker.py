@@ -1,4 +1,4 @@
-"""Standalone document worker. Run separately from the web server."""
+"""Standalone source-ingestion worker. Run separately from the web server."""
 import argparse
 import json
 import logging
@@ -12,8 +12,9 @@ from dotenv import load_dotenv
 from .database import Database, database_url
 from .migrations import assert_current
 from .services import jobs
+from .services.audio_ingestion import TranscriptionFailed, prepare_audio
 from .services.document_ingestion import InvalidDocument, discard_candidates, prepare_document
-from .storage import LocalDocumentSpool, sweep_terminal_inputs
+from .storage import LocalSourceSpool, sweep_terminal_inputs
 
 log = logging.getLogger(__name__)
 
@@ -32,7 +33,7 @@ def process_once(database: Database, upload_dir: str, job_id: str | None = None)
     if work is None:
         return False
     uploads = Path(upload_dir).resolve()
-    spool = LocalDocumentSpool(uploads)
+    spool = LocalSourceSpool(uploads)
     stop = threading.Event()
     heartbeat = threading.Thread(target=_heartbeat, args=(database, work, stop), daemon=True)
     heartbeat.start()
@@ -45,18 +46,23 @@ def process_once(database: Database, upload_dir: str, job_id: str | None = None)
             terminal = jobs.fail(database, work, "missing_or_corrupt_input", False) == "failed"
             return True
         try:
-            document = prepare_document(work, source, uploads)
+            prepare = prepare_audio if jobs.is_audio(work.name) else prepare_document
+            prepared = prepare(work, source, uploads)
         except InvalidDocument as error:
             terminal = jobs.fail(database, work, str(error), False) == "failed"
             return True
+        except TranscriptionFailed:
+            terminal = jobs.fail(database, work, "transcription_failed", True) == "failed"
+            return True
         except Exception:
-            log.warning("Document processing failed; retrying within job budget")
-            terminal = jobs.fail(database, work, "processing_failed", True) == "failed"
+            log.warning("Source processing failed; retrying within job budget")
+            code = "audio_processing_failed" if jobs.is_audio(work.name) else "processing_failed"
+            terminal = jobs.fail(database, work, code, True) == "failed"
             return True
         # A failure during COMMIT can have an uncertain outcome. Do not delete
         # candidates if publication might already have committed.
         try:
-            published = jobs.complete(database, work, document.publish, json.dumps(document.result()))
+            published = jobs.complete(database, work, prepared.publish, json.dumps(prepared.result()))
         except Exception:
             log.warning("Publication outcome uncertain; retained candidates for reconciliation")
             return True

@@ -12,7 +12,7 @@ Ship an industry-grade AI tutor with a documented architecture, tested learner w
 
 - **FastAPI.** The web application runs on FastAPI, including APIs, sign-in, HTML and static assets. Continue consolidating typed HTTP contracts, async I/O for compatible integrations, bounded execution for synchronous work, and durable jobs for lengthy operations.
 - **PostgreSQL.** Use constraints, transactions, row-level locks, and indexes to enforce ownership and consistency and support concurrent workers. Verify schema transitions, import, rollback, and multi-worker behavior against PostgreSQL. Evaluate pgvector with tenant-scoped hybrid retrieval and measure answer quality, latency, and cost before cutover. Keep SQLite available for import and lightweight checks while it is useful.
-- **Infrastructure and integrations.** Move uploads and generated assets to private storage usable across replicas. Improve source ingestion, provider failover and quota handling, recovery, and monitoring. Review integrations and mitigations for effectiveness. Prove that they hold as concurrency and data volume grow.
+- **Infrastructure and integrations.** Move uploads and generated assets to private storage usable across replicas. PDF, text, and audio use durable source jobs. Move YouTube onto the job queue and improve provider failover, quota handling, recovery, and monitoring. Review integrations and mitigations for effectiveness. Prove that they hold as concurrency and data volume grow.
 - **Learner experience.** Continue the React and TypeScript workspace with accessible keyboard, touch, and reduced-motion support. Improve tutoring quality, feedback, grounding, and practice as opportunities are validated. Cover both fresh and reopened sessions.
 
 ## Release gates

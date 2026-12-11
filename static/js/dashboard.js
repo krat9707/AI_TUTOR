@@ -132,7 +132,7 @@ async function handleFile(file) {
   if (!sd.ok) { toast('Failed.'); hideProg(); return; }
   prog('Uploading…', 48);
   const fd = new FormData(); fd.append('file', file);
-  const ud = await axiomSubmitDocument(sd.sid, fd, status => prog(status === 'queued' ? 'Waiting for worker…' : 'Processing document…', 70)).catch(() => null);
+  const ud = await axiomSubmitUpload(sd.sid, 'upload_doc', fd, status => prog(status === 'queued' ? 'Waiting for worker…' : 'Processing document…', 70)).catch(() => null);
   if (!ud?.ok) { toast(ud?.error || 'Upload failed.'); hideProg(); return; }
   prog(`Processed · ${ud.chunks} chunks`, 100);
   setTimeout(() => { hideProg(); location.href = `/session/${sd.sid}`; }, 500);
@@ -205,7 +205,7 @@ async function doPaste() {
   prog('Processing…', 60);
   const fd = new FormData();
   fd.append('file', new File([text], title + '.txt', { type: 'text/plain' }));
-  const ud = await axiomSubmitDocument(sd.sid, fd, status => prog(status === 'queued' ? 'Waiting for worker…' : 'Processing text…', 70)).catch(() => null);
+  const ud = await axiomSubmitUpload(sd.sid, 'upload_doc', fd, status => prog(status === 'queued' ? 'Waiting for worker…' : 'Processing text…', 70)).catch(() => null);
   if (!ud?.ok) { toast(ud?.error || 'Processing failed.'); hideProg(); return; }
   prog('Done!', 100);
   setTimeout(() => { hideProg(); location.href = `/session/${sd.sid}`; }, 500);
@@ -565,29 +565,28 @@ async function doAudio() {
   closeModal('modal-audio');
   prog('Creating space…', 15);
 
-  const sd = await createStudySession(title, 'audio');
-  if (!sd?.ok) { toast(sd?.error || 'Failed to create session.'); hideProg(); btn.textContent = 'Transcribe & Study →'; btn.disabled = false; return; }
-
-  prog('Transcribing audio…', 38);
   try {
+    const sd = await createStudySession(title, 'audio');
+    if (!sd?.ok) { toast(sd?.error || 'Failed to create session.'); return; }
+    prog('Uploading audio…', 38);
     const fd = new FormData();
     fd.append('audio', audioFile);
     fd.append('title', title);
-    const res = await axiomFetch(`/api/session/${sd.sid}/upload_audio`, { method: 'POST', body: fd });
-    const ud  = await res.json();
+    const ud = await axiomSubmitUpload(sd.sid, 'upload_audio', fd, status => {
+      prog(status === 'queued' ? 'Audio queued…' : 'Transcribing audio…', 70);
+    });
     if (!ud.ok) {
       toast(ud.error || 'Audio transcription failed.');
-      hideProg(); btn.textContent = 'Transcribe & Study →'; btn.disabled = false;
-      axiomFetch(`/api/session/${sd.sid}/delete`, { method: 'DELETE' }).catch(() => {});
       return;
     }
-    hideProg();
     location.href = `/session/${sd.sid}`;
   } catch (e) {
-    toast('Network error during transcription.');
+    toast('Unable to check the audio upload. Reopen the session from History.');
+  } finally {
     hideProg();
+    btn.textContent = 'Transcribe & Study →';
+    btn.disabled = false;
   }
-  btn.textContent = 'Transcribe & Study →'; btn.disabled = false;
 }
 
 /* ─────────────────────────────────────────────

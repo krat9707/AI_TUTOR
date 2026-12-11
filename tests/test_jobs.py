@@ -18,7 +18,7 @@ from http_fixture import client_for, make_app
 from axiom.database import Database, database_url
 from axiom.models import IngestionJob, StudySession, utc_now
 from axiom.services import jobs
-from axiom.storage import LocalDocumentSpool, sweep_terminal_inputs
+from axiom.storage import LocalSourceSpool, sweep_terminal_inputs
 from axiom.worker import process_once
 
 
@@ -64,7 +64,7 @@ class IngestionTests(unittest.TestCase):
         job_id = self.enqueue(b"Synthetic geometry lesson")
         self.assertEqual(self.status(job_id).json()["status"], "queued")
         self.assertEqual(self.client.get(f"/api/session/{self.sid}/data").json()["doc_count"], 0)
-        spool = LocalDocumentSpool(self.uploads)
+        spool = LocalSourceSpool(self.uploads)
         self.assertTrue(spool.path(job_id).is_file())
         restarted = make_app(self, self.config)
         # A standalone worker has its own engine and no web application context.
@@ -152,7 +152,7 @@ class IngestionTests(unittest.TestCase):
     def test_spool_reconciliation_retains_active_job_inputs(self):
         cancelled = self.enqueue(b"Cancelled fixture")
         active = self.enqueue(b"Active fixture")
-        spool = LocalDocumentSpool(self.uploads)
+        spool = LocalSourceSpool(self.uploads)
         old = time.time() - 7200
         for job_id in (cancelled, active):
             os.utime(spool.path(job_id), (old, old))
@@ -160,19 +160,49 @@ class IngestionTests(unittest.TestCase):
         self.assertFalse(spool.path(cancelled).exists())
         self.assertTrue(spool.path(active).exists())
 
-    def test_audio_replacement_supersedes_document_job(self):
+    def test_audio_job_retries_after_restart_and_supersedes_document_job(self):
         pending = self.enqueue(b"Pending doc")
         work = jobs.claim(self.worker, pending)
-        with patch("axiom.services.media_sources.transcribe_audio", return_value="Synthetic audio transcript"):
-            response = self.client.post(f"/api/session/{self.sid}/upload_audio", headers=self.headers,
-                                        files={"audio": ("fixture.wav", b"synthetic-audio-fixture")}, data={"title": "Audio"})
-        self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(self.status(pending).json()["status"], "cancelled")
+        payload = b"synthetic-audio-fixture"
+        with patch("axiom.services.audio_ingestion.transcribe_audio",
+                   side_effect=[None, "Synthetic audio transcript"]) as provider:
+            response = self.client.post(
+                f"/api/session/{self.sid}/upload_audio", headers={**self.headers, "Prefer": "respond-async"},
+                files={"audio": ("fixture.wav", payload)}, data={"title": "Audio"},
+            )
+            self.assertEqual(response.status_code, 202, response.text)
+            job_id = response.json()["job_id"]
+            provider.assert_not_called()
+            self.assertEqual(self.status(pending).json()["status"], "cancelled")
+            self.assertTrue(LocalSourceSpool(self.uploads).path(job_id).exists())
+
+            restarted_app = make_app(self, self.config)
+            reopened = client_for(self, restarted_app)
+            reopened.cookies.update(self.client.cookies)
+            ingestion = reopened.get(f"/api/session/{self.sid}/data").json()["ingestion"]
+            self.assertEqual((ingestion["job_id"], ingestion["source_kind"], ingestion["status"]),
+                             (job_id, "audio", "queued"))
+            restarted = restarted_app.state.database
+            self.assertTrue(process_once(restarted, str(self.uploads), job_id))
+            retry = self.status(job_id).json()
+            self.assertEqual((retry["status"], retry["attempts"], retry["error_code"]),
+                             ("queued", 1, "transcription_failed"))
+            with restarted.transaction() as db:
+                db.get(IngestionJob, job_id).available_at = utc_now() - timedelta(seconds=1)
+                study = db.scalar(select(StudySession).where(StudySession.sid == self.sid))
+                self.assertEqual(study.content_type, "text")
+            self.assertTrue(process_once(self.worker, str(self.uploads), job_id))
+            provider.assert_called_with(payload, "fixture.wav")
+
         self.assertFalse(jobs.complete(self.worker, work, lambda study: self.fail("Stale document published"), "{}"))
-        self.assertEqual(self.client.get(response.json()["audio_url"]).content, b"synthetic-audio-fixture")
+        result = self.status(job_id).json()
+        self.assertEqual((result["status"], result["attempts"]), ("succeeded", 2))
+        self.assertEqual(self.client.get(result["result"]["audio_url"]).content, payload)
+        self.assertFalse(LocalSourceSpool(self.uploads).path(job_id).exists())
         with self.worker.session() as session:
             study = session.scalar(select(StudySession).where(StudySession.sid == self.sid))
-            self.assertEqual((study.content_type, study.raw_text), ("audio", "Synthetic audio transcript"))
+            self.assertEqual((study.content_type, study.raw_text, study.topic),
+                             ("audio", "Synthetic audio transcript", "Audio"))
 
     def test_youtube_replacement_and_host_validation(self):
         from unittest.mock import Mock

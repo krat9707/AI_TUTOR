@@ -191,7 +191,7 @@ class ASGITests(unittest.IsolatedAsyncioTestCase):
 
 
         with (
-            patch("axiom.services.media_sources.transcribe_audio", return_value="A saved transcript") as transcribe,
+            patch("axiom.services.audio_ingestion.transcribe_audio", return_value="A saved transcript") as transcribe,
         ):
             files = {"audio": ("recording.wav", audio_source, "audio/wav")}
             rejected = await self.client.post(f"{path}/upload_audio", files=files, headers=other_headers)
@@ -200,9 +200,12 @@ class ASGITests(unittest.IsolatedAsyncioTestCase):
             for _ in range(2):
                 submitted = await self.client.post(f"{path}/upload_audio", files=files, data={"title": "Lecture"},
                                                    headers=headers)
-                self.assertTrue(submitted.json().get("ok"), submitted.text)
+                self.assertEqual(submitted.status_code, 202, submitted.text)
+                self.assertTrue(process_once(self.database, str(uploads), submitted.json()["job_id"]))
+                status = await self.client.get(submitted.headers["Location"], headers=headers)
+                self.assertEqual(status.json()["status"], "succeeded")
             transcribe.assert_called_once_with(audio_source, "recording.wav")
-            audio_url = submitted.json()["audio_url"]
+            audio_url = status.json()["result"]["audio_url"]
             audio_range = await self.client.get(audio_url, headers={**headers, "Range": "bytes=2-5"})
             self.assertEqual((audio_range.status_code, audio_range.content), (206, audio_source[2:6]))
             self.assertEqual(audio_range.headers["content-range"], f"bytes 2-5/{len(audio_source)}")
@@ -319,7 +322,8 @@ class ASGITests(unittest.IsolatedAsyncioTestCase):
         metadata = (await self.client.get(data_path, headers={"Cookie": owner_cookie})).json()
         self.assertEqual(metadata["notes"], "Réviser les angles")
         self.assertEqual(metadata["summary"], "**Saved summary**")
-        self.assertEqual(metadata["ingestion"], {"job_id": job.id, "status": "succeeded", "error_code": None})
+        self.assertEqual(metadata["ingestion"], {"job_id": job.id, "status": "succeeded", "error_code": None,
+                                                 "source_kind": "document"})
         status = (await self.client.get(status_path, headers={"Cookie": owner_cookie})).json()
         self.assertEqual(status["result"], {"ok": True, "name": "lecture.txt", "chunks": 1})
 

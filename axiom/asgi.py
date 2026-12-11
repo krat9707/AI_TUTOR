@@ -19,7 +19,7 @@ from .health import database_ready
 from .schemas import LoginRequest, ModelRequest, NotesRequest, ProfileRequest, RegisterRequest, SessionCreateRequest, validate_payload
 from .pages import register_pages
 from .security import HTTPBoundary, SessionCookies, csrf_rejection
-from .services import accounts, documents, google_login as google, jobs, media_sources, sessions, youtube
+from .services import accounts, documents, google_login as google, jobs, media_sources, sessions, uploads as source_uploads, youtube
 from .services.errors import ServiceError
 from .tutor_routes import TUTOR_ROUTES
 
@@ -156,7 +156,7 @@ def create_asgi_app(config=None):
                 payload = operation(db, actor, *args)
             except ServiceError as error:
                 return session_response(error.payload(), error.status, login_state)
-        if isinstance(payload, documents.UploadResult):
+        if isinstance(payload, source_uploads.UploadResult):
             return cookies.save(login_state, JSONResponse(payload.payload, status_code=payload.status,
                                                           headers=payload.headers))
         if isinstance(payload, media_sources.StoredMedia):
@@ -224,9 +224,9 @@ def create_asgi_app(config=None):
         study = sessions.get_owned(db, user.id, sid)
         uploaded = _uploaded_file(form, "file")
         if uploaded is None:
-            return documents.UploadResult({"error": "No file provided"}, 400)
-        return documents.upload_document(database, db, study, uploaded.filename, uploaded.file, uploads,
-                                         respond_async=respond_async)
+            return source_uploads.UploadResult({"error": "No file provided"}, 400)
+        return source_uploads.upload_document(database, db, study, uploaded.filename, uploaded.file, uploads,
+                                              respond_async=respond_async)
 
     @app.post("/api/session/{sid}/upload_doc")
     async def upload_doc(request: Request, sid: str):
@@ -352,14 +352,16 @@ def create_asgi_app(config=None):
 
     @app.post("/api/session/{sid}/upload_audio")
     async def upload_audio(request: Request, sid: str):
+        respond_async = production or "respond-async" in request.headers.get("Prefer", "").lower()
+
         def upload(db, user, form):
             study = sessions.get_owned(db, user.id, sid)
             uploaded = _uploaded_file(form, "audio")
             if uploaded is None:
                 raise ServiceError("No audio file provided")
             title = form.get("title")
-            return media_sources.upload_audio(db, user, study, uploads, uploaded.filename, uploaded.file,
-                                              title if isinstance(title, str) else "")
+            return source_uploads.upload_audio(database, db, study, uploaded.filename, uploaded.file, uploads,
+                                               title if isinstance(title, str) else "", respond_async=respond_async)
         return await session_endpoint(request, upload, body_loader=_multipart_form, upload_sid=sid, limiter=media_limiter)
 
     @app.api_route("/api/session/{sid}/audio/{filename}", methods=["GET", "HEAD"])

@@ -13,8 +13,16 @@ function initAudioPlayer(){
   });
   audio.addEventListener('error',()=>{
     const bar=document.getElementById('audio-player-bar');
-    if(bar)bar.innerHTML='<span style="font-size:12px;color:var(--g4);padding:0 16px">Audio playback error.</span>';
-  });
+    if(!bar)return;
+    const fallback=document.createElement('p');
+    fallback.append('Audio playback is unavailable. ');
+    const download=document.createElement('a');
+    download.href=audio.currentSrc||audio.src;
+    download.download='';
+    download.textContent='Download audio';
+    fallback.appendChild(download);
+    bar.replaceChildren(audio,fallback);
+  },{once:true});
 }
 
 function apTogglePlay(){
