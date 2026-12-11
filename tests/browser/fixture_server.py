@@ -77,7 +77,8 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     with ExitStack() as stack:
         root = Path(stack.enter_context(TemporaryDirectory(prefix="axiom-browser-")))
-        stack.enter_context(patch.dict(os.environ, {"PYTHON_DOTENV_DISABLED": "1", "AXIOM_S3_BUCKET": ""}))
+        stack.enter_context(patch.dict(os.environ, {"PYTHON_DOTENV_DISABLED": "1", "AXIOM_S3_BUCKET": "",
+                                                   "GROQ_API_KEY": "fixture-only"}))
         stack.enter_context(patch.object(socket.socket, "connect", deny_network))
         stack.enter_context(patch.object(socket.socket, "connect_ex", deny_network))
         stack.enter_context(patch("axiom.ai.retrieval.embedding_models", return_value={}))

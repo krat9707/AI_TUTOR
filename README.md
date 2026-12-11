@@ -31,12 +31,14 @@ Axiom uses **Python, FastAPI, and SQLAlchemy** for the backend. FastAPI renders 
 
 ## Run locally
 
-You’ll need Git, Python 3.11 or later, and Poetry.
+You’ll need Git, Python 3.11 or later, Poetry, and Node.js 24 or later.
 
 ```sh
 git clone https://github.com/krat9707/AI_TUTOR.git
 cd AI_TUTOR
 poetry install
+npm --prefix frontend ci
+npm --prefix frontend run build
 cp .env.example .env
 poetry run python -c "import secrets; print(secrets.token_hex(32))"
 ```
@@ -71,13 +73,17 @@ FastAPI handles the web application, including pages, static assets, Google sign
 
 `AXIOM_TUTOR_CONCURRENCY` controls concurrent native generation requests per ASGI process. Its default is 8. Tutor requests return their database connection before calling providers. Generated writes reacquire a connection and check that the source revision is still current.
 
-## React History preview
+## Dashboard and History
 
-Use Node.js 24 or later to build the frontend and opt into React at `/history`.
+Dashboard uses React by default. Start a chat, study a topic, paste text, import a YouTube video, upload a PDF or text file, or record or upload audio. Recent spaces shows the ten newest sessions. Open the account menu for Profile and sign-out.
+
+Rebuild with `npm --prefix frontend run build` after frontend edits and restart the web server. Ship the whole `static/frontend/` directory including the hidden `.vite/manifest.json` with each release.
+
+### React History preview
+
+Opt into React at `/history` when starting Axiom.
 
 ```sh
-npm --prefix frontend ci
-npm --prefix frontend run build
 AXIOM_REACT_HISTORY=1 poetry run python run.py
 ```
 

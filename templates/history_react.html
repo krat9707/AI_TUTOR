@@ -9,13 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
   <link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700;800&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet"/>
   <link rel="stylesheet" href="{{ asset_url('css/history.css') }}"/>
-  {% for path in entry.styles %}
-  <link rel="stylesheet" href="{{ asset_url(path) }}"/>
-  {% endfor %}
-  {% for path in entry.imports %}
-  <link rel="modulepreload" href="{{ asset_url(path) }}"/>
-  {% endfor %}
-  <script type="module" src="{{ asset_url(entry.script) }}"></script>
+  {% include "frontend_assets.html" %}
 </head>
 <body>
   <div id="history-root"></div>

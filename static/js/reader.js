@@ -2,8 +2,8 @@
 
 const SESSION_ID = document.body.dataset.sessionId;
 const isAudioReader = document.body.dataset.reader === 'audio';
-CustomEase.create("smooth","M0,0 C0.16,0 0.17,0.96 0.48,0.98 0.7,1 0.84,1 1,1");
-CustomEase.create("pop","M0,0 C0.12,0 0.16,1.12 0.5,1.04 0.7,1 0.84,1 1,1");
+window.CustomEase?.create("smooth","M0,0 C0.16,0 0.17,0.96 0.48,0.98 0.7,1 0.84,1 1,1");
+window.CustomEase?.create("pop","M0,0 C0.12,0 0.16,1.12 0.5,1.04 0.7,1 0.84,1 1,1");
 
 // ── State ──────────────────────────────────────────────────────────────────
 let annotations  = [];
@@ -32,7 +32,7 @@ setTimeout(()=>{
 
 // ── Init ──────────────────────────────────────────────────────────────────
 window.addEventListener('DOMContentLoaded',()=>{
-  lucide.createIcons();
+  window.lucide?.createIcons();
   reformatText();
 
   const body=document.getElementById('reader-body');
@@ -43,14 +43,19 @@ window.addEventListener('DOMContentLoaded',()=>{
   }
 
   // Entrance
-  const tl=gsap.timeline({defaults:{ease:'smooth'}});
-  tl
-    .to('#loader',{opacity:0,duration:.3,onComplete:()=>{document.getElementById('loader').style.display='none'}})
-    .set('#layout',{opacity:1})
-    .fromTo('.topbar',{opacity:0,y:-8},{opacity:1,y:0,duration:.35})
-    .fromTo('.panel-left',{opacity:0,x:-18},{opacity:1,x:0,duration:.45,ease:'pop'},'-=.2')
-    .fromTo('.panel-right',{opacity:0,x:18},{opacity:1,x:0,duration:.45,ease:'pop'},'-=.4')
-    .fromTo('.tool-btn',{opacity:0,y:14,scale:.97},{opacity:1,y:0,scale:1,duration:.3,stagger:.06,ease:'pop'},'-=.2');
+  if (window.gsap && window.CustomEase && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    const tl=gsap.timeline({defaults:{ease:'smooth'}});
+    tl
+      .to('#loader',{opacity:0,duration:.3,onComplete:()=>{document.getElementById('loader').style.display='none'}})
+      .set('#layout',{opacity:1})
+      .fromTo('.topbar',{opacity:0,y:-8},{opacity:1,y:0,duration:.35})
+      .fromTo('.panel-left',{opacity:0,x:-18},{opacity:1,x:0,duration:.45,ease:'pop'},'-=.2')
+      .fromTo('.panel-right',{opacity:0,x:18},{opacity:1,x:0,duration:.45,ease:'pop'},'-=.4')
+      .fromTo('.tool-btn',{opacity:0,y:14,scale:.97},{opacity:1,y:0,scale:1,duration:.3,stagger:.06,ease:'pop'},'-=.2');
+  } else {
+    document.getElementById('loader').style.display = 'none';
+    document.getElementById('layout').style.opacity = '1';
+  }
 
   updateSlider();
   attachSelectionListener();
@@ -63,7 +68,7 @@ window.addEventListener('DOMContentLoaded',()=>{
     if(!hasNew)return;
     obs.disconnect();
     clearTimeout(_ldeb);
-    _ldeb=setTimeout(()=>{lucide.createIcons();obs.observe(document.body,{childList:true,subtree:true});},80);
+    _ldeb=setTimeout(()=>{window.lucide?.createIcons();obs.observe(document.body,{childList:true,subtree:true});},80);
   });
   obs.observe(document.body,{childList:true,subtree:true});
 });
@@ -200,7 +205,7 @@ function openToolTab(id,label,icon,color){
   btn.insertBefore(iTag,btn.firstChild);
   btn.onclick=()=>switchTab(id);
   document.getElementById('dyn-tabs').appendChild(btn);
-  lucide.createIcons();
+  window.lucide?.createIcons();
   switchTab(id);
   gsap.fromTo(btn,{opacity:0,x:10},{opacity:1,x:0,duration:.22,ease:'power2.out'});
 }

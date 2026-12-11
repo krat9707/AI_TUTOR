@@ -8,7 +8,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 from sqlalchemy import select
 from starlette.templating import Jinja2Templates
 
-from .ai.providers import available_models
+from .ai.providers import available_models, get_preferred_model
 from .config import ROOT
 from .frontend import FrontendUnavailable, frontend_entry
 from .markdown import render_session_markdown
@@ -66,10 +66,23 @@ def register_pages(app, database, cookies):
     @app.api_route("/dashboard", methods=["GET", "HEAD"])
     def dashboard(request: Request):
         login = cookies.open(request.cookies.get(cookies.name))
-        return logged_in(request, login, lambda db, user: render(
-            request, login, "dashboard.html", user=user, models=available_models(),
-            sessions=db.scalars(session_list(db, user.id).limit(10)).all(),
-        ))
+
+        def view(db, user):
+            try:
+                entry = frontend_entry("src/pages/dashboard.tsx")
+            except FrontendUnavailable:
+                return cookies.save(login, PlainTextResponse(
+                    "Dashboard build missing. Run npm --prefix frontend run build.", status_code=503,
+                ))
+            data = study_history.page_data(db, user, limit=10)
+            data["models"] = [
+                {key: model[key] for key in ("id", "label", "available")}
+                for model in available_models()
+            ]
+            data["model"] = get_preferred_model(user.pref_model_id)["id"]
+            return render(request, login, "dashboard.html", entry=entry, dashboard=data)
+
+        return logged_in(request, login, view)
 
     @app.api_route("/session/{sid}", methods=["GET", "HEAD"])
     def session_view(request: Request, sid: str):

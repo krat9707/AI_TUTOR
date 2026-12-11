@@ -36,18 +36,18 @@ jobs:
           poetry check --lock
           poetry install --no-interaction -E postgres -E s3 --with storage-test
 
-      - name: Run offline Python tests
-        run: poetry run python scripts/test_offline.py
-
-      - name: Run JavaScript ingestion tests
-        run: node --test tests/test_ingestion_client.mjs
-
       - name: Typecheck and build React pages
         working-directory: frontend
         run: |
           npm ci --ignore-scripts
           npm run typecheck
           npm run build
+
+      - name: Run offline Python tests
+        run: poetry run python scripts/test_offline.py
+
+      - name: Run JavaScript ingestion tests
+        run: node --test tests/test_ingestion_client.mjs
 
       - name: Run PostgreSQL integration tests
         run: |

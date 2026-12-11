@@ -259,11 +259,11 @@ test('Audio and YouTube material reopen with the player, transcript, and saved s
   wave.write('data', 36);
   wave.writeUInt32LE(pcmLength, 40);
   await page.goto('/dashboard');
-  await page.locator('.source-btn[onclick*="modal-audio"]').click();
-  await page.locator('#audio-file-picker').setInputFiles({ name: 'lecture.wav', mimeType: 'audio/wav', buffer: wave });
-  await page.locator('#audio-title').fill('Sound waves');
+  await page.getByRole('button', {name: 'Audio', exact: true}).click();
+  await page.getByLabel('Audio file').setInputFiles({ name: 'lecture.wav', mimeType: 'audio/wav', buffer: wave });
+  await page.getByLabel('Title', {exact: true}).fill('Sound waves');
   const receipt = page.waitForResponse(response => response.url().endsWith('/upload_audio'));
-  await page.locator('#audio-go-btn').click();
+  await page.getByRole('button', {name: 'Transcribe & study'}).click();
   const audio = await receipt;
   expect(audio.status()).toBe(202);
   await expect(page.locator('#session-audio')).toBeAttached();
@@ -299,10 +299,10 @@ test('Audio and YouTube material reopen with the player, transcript, and saved s
 test('A quota-limited YouTube import resumes from History in the same session', async ({ page }) => {
   await register(page);
   await page.goto('/dashboard');
-  await page.locator('.source-btn[onclick*="modal-link"]').click();
-  await page.locator('#link-url').fill('https://youtu.be/fixtureYT02');
+  await page.getByRole('button', {name: 'YouTube'}).click();
+  await page.getByLabel('YouTube URL').fill('https://youtu.be/fixtureYT02');
   const receipt = page.waitForResponse(response => response.url().endsWith('/add_youtube'));
-  await page.locator('#modal-link .mbtn-go').click();
+  await page.getByRole('button', {name: 'Start learning'}).click();
   const queued = await receipt;
   expect(queued.status()).toBe(202);
   const sid = new URL(queued.url()).pathname.split('/')[3];
@@ -318,4 +318,91 @@ test('A quota-limited YouTube import resumes from History in the same session', 
   await expect(page.locator('#transcript-list')).toContainText('An equation balances both sides.');
   await expect(page).toHaveURL(new RegExp(`/session/${sid}$`));
   expect((await (await page.request.get('/api/user/stats')).json()).total_sessions).toBe(1);
+});
+
+test('Dashboard creates a topic, reopens it and deletes it with confirmation', async ({ page }) => {
+  await register(page);
+  await page.goto('/dashboard');
+  const saved = page.waitForResponse(response => response.url().endsWith('/api/user/model'));
+  const picker = page.getByLabel('Tutor model');
+  await picker.selectOption('groq_gpt_oss');
+  expect((await saved).status()).toBe(200);
+  await page.getByRole('button', { name: 'Dark theme' }).click();
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Light theme' })).toBeVisible();
+  await expect(picker).toHaveValue('groq_gpt_oss');
+  await page.getByRole('button', { name: 'Study a topic' }).click();
+  await page.getByLabel('Topic', { exact: true }).fill('Wave theory');
+  await page.getByLabel('Category').selectOption('Science');
+  await page.getByLabel('Level').selectOption('advanced');
+  await page.getByLabel('Learning goal').fill('Prepare for finals');
+  await page.getByRole('button', { name: 'Start learning' }).click();
+  await expect(page).toHaveURL(/\/session\//);
+  const path = new URL(page.url()).pathname;
+  expect(await (await page.request.get('/api' + path + '/data')).json()).toMatchObject({
+    topic: 'Wave theory', category: 'Science', knowledge_level: 'advanced', learning_goal: 'Prepare for finals',
+  });
+  await page.goto('/dashboard');
+  await expect(page.getByRole('link', { name: /Wave theory/ })).toHaveAttribute('href', path);
+  await page.getByRole('button', { name: 'Actions for Wave theory' }).click();
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await page.getByRole('button', { name: 'Delete space' }).click();
+  await expect(page.getByText('Your study spaces will appear here.')).toBeVisible();
+  expect((await page.request.get(path)).status()).toBe(404);
+});
+
+test('Dashboard validates sources and retries a failed text upload in one space', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 740 });
+  await register(page);
+  await page.goto('/dashboard');
+  await page.getByRole('button', { name: 'YouTube' }).click();
+  await page.getByLabel('YouTube URL').fill('https://example.test/bad-video');
+  const start = page.getByRole('button', { name: 'Start learning' });
+  await start.click();
+  await expect(page.getByRole('alert')).toContainText('valid YouTube');
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Audio', exact: true }).click();
+  await page.getByRole('button', { name: 'Record voice' }).click();
+  await page.evaluate(() => Object.defineProperty(navigator, 'mediaDevices', {
+    value: { getUserMedia: async () => { throw new Error('Denied'); } },
+  }));
+  await page.getByRole('button', { name: 'Start recording' }).click();
+  await expect(page.getByRole('alert')).toContainText('Microphone unavailable');
+  await page.keyboard.press('Escape');
+  await page.route('**/CustomEase.min.js', route => route.abort());
+  await page.getByRole('button', { name: 'Paste text' }).click();
+  await page.getByLabel('Content', { exact: true }).fill('The speed of sound varies by medium.');
+  await page.route('**/upload_doc', route => route.fulfill({ status: 503, json: { error: 'Try again' } }), { times: 1 });
+  await start.click();
+  await expect(page.getByRole('alert')).toContainText('Try again');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  await start.click();
+  await expect(page).toHaveURL(/\/session\//);
+  await expect(page.getByText('The speed of sound varies by medium.').first()).toBeVisible();
+  expect((await (await page.request.get('/api/user/stats')).json()).total_sessions).toBe(1);
+});
+
+test('Dashboard opens a PDF and sends the first chat question only once', async ({ page }) => {
+  await register(page);
+  await page.goto('/dashboard');
+  const fixture = await page.request.get('/_fixtures/lecture.pdf');
+  await page.getByRole('button', { name: 'Upload file' }).click();
+  await page.getByLabel('Document file').setInputFiles({
+    name: 'lesson.pdf', mimeType: 'application/pdf', buffer: await fixture.body(),
+  });
+  await page.getByRole('button', { name: 'Start learning' }).click();
+  await expect(page.locator('#total-pages')).toHaveText('2');
+  await page.goto('/dashboard');
+  const questions = [];
+  await page.route('**/thread/*/chat', route => {
+    questions.push(route.request().postDataJSON().message);
+    return route.fulfill({ json: { ok: true, result: 'Fixture answer', result_html: '<p>Fixture answer</p>' } });
+  });
+  const composer = page.getByLabel('Ask Axiom');
+  await composer.fill('What is x & y?');
+  await composer.press('Enter');
+  await expect(page.getByText('Fixture answer')).toBeVisible();
+  await expect(page).toHaveURL(/\/chat\/[\w-]+$/);
+  expect(questions).toEqual(['What is x & y?']);
+  expect((await (await page.request.get('/api/user/stats')).json()).total_sessions).toBe(2);
 });

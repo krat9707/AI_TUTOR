@@ -1,4 +1,4 @@
-export async function mutate(path: string, method: 'POST' | 'DELETE') {
+export async function mutate(path: string, method: 'POST' | 'DELETE', data?: object) {
   const url = new URL(path, window.location.origin);
   if (url.origin !== window.location.origin) {
     throw new Error('Axiom API requests must be same-origin');
@@ -8,7 +8,8 @@ export async function mutate(path: string, method: 'POST' | 'DELETE') {
 
   const result = await fetch(url, {
     method,
-    headers: { 'X-CSRF-Token': token },
+    headers: { 'X-CSRF-Token': token, ...(data && { 'Content-Type': 'application/json' }) },
+    body: data && JSON.stringify(data),
     credentials: 'same-origin',
     redirect: 'error',
   });
