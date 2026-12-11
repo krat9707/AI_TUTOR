@@ -12,7 +12,8 @@ import httpx
 from sqlalchemy import text
 
 from axiom import create_app
-from axiom.models import IngestionJob, StudySession, User
+from axiom.models import IngestionJob, Interaction, StudySession, User
+from axiom.services import jobs
 
 
 @unittest.skipUnless(find_spec("fastapi") and find_spec("a2wsgi"), "ASGI extra is optional")
@@ -150,3 +151,80 @@ class ASGITests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(metadata["ingestion"], {"job_id": job.id, "status": "succeeded", "error_code": None})
             status = (await self.client.get(status_path, headers={"Cookie": owner_cookie})).json()
             self.assertEqual(status["result"], {"ok": True, "name": "lecture.txt", "chunks": 1})
+
+    async def test_native_session_writes_enforce_csrf_ownership_and_source_fencing(self):
+        with self.database.transaction() as db:
+            owner = User(username="owner", email="owner@example.test", password="fixture-hash")
+            other = User(username="other", email="other@example.test", password="fixture-hash")
+            db.add_all([owner, other])
+
+        serializer = self.flask_app.session_interface.get_signing_serializer(self.flask_app)
+
+        def credentials(account):
+            token = "fixture-csrf-token"
+            signed = serializer.dumps({"user_id": account.id, "csrf_token": token})
+            return {"Cookie": f"session={signed}", "X-CSRF-Token": token}
+
+        headers = credentials(owner)
+        create_path = "/api/session/create"
+        wrong_token = {**headers, "X-CSRF-Token": "wrong"}
+        self.assertEqual((await self.client.post(create_path, headers=wrong_token, json={})).status_code, 403)
+        cross_site = {**headers, "Sec-Fetch-Site": "cross-site"}
+        self.assertEqual((await self.client.post(create_path, headers=cross_site, json={})).status_code, 403)
+        bad_payload = await self.client.post(create_path, headers=headers, json={"content_type": "unknown"})
+        self.assertEqual((bad_payload.status_code, bad_payload.json()["error"]), (400, "Invalid request fields: content_type"))
+
+        async def oversized():
+            yield b"{}"
+            yield b" " * 511
+
+        too_large = await self.client.post(create_path, headers={**headers, "Content-Type": "application/json"},
+                                           content=oversized())
+        self.assertEqual(too_large.status_code, 413)
+
+        def unexpected_flask_write(*args, **kwargs):
+            self.fail("ASGI write reached a Flask view")
+
+        with patch.dict(self.flask_app.view_functions, dict.fromkeys(
+            ("api_create_session", "api_save_user_notes", "api_clear_docs", "api_delete_session"), unexpected_flask_write,
+        )):
+            created = await self.client.post(create_path, headers=headers, json={"content_type": "pdf"})
+            self.assertEqual(created.status_code, 200)
+            sid = created.json()["sid"]
+            path = f"/api/session/{sid}"
+            other_headers = credentials(other)
+            self.assertEqual((await self.client.post(f"{path}/save_notes", headers=other_headers, json={})).status_code, 404)
+            self.assertEqual((await self.client.post(f"{path}/clear_docs", headers=other_headers)).status_code, 404)
+            self.assertEqual((await self.client.delete(f"{path}/delete", headers=other_headers)).status_code, 404)
+            saved = await self.client.post(f"{path}/save_notes", headers=headers, json={"notes": "Keep my notes"})
+            self.assertEqual((saved.status_code, saved.json()), (200, {"ok": True}))
+
+            uploads = Path(self.config["UPLOAD_FOLDER"])
+            owned_file = uploads / f"{sid}_lesson.pdf"
+            owned_file.write_bytes(b"fixture file")
+            shared_file = uploads / "shared-index.npz"
+            shared_file.write_bytes(b"fixture index")
+            with self.database.transaction() as db:
+                study = db.query(StudySession).filter_by(sid=sid).one()
+                study.pdf_filename = owned_file.name
+                study.raw_text = "Saved source"
+                study.summary = "Generated summary"
+                db.add(Interaction(study_session=study, question="Saved chat"))
+                jobs.enqueue(db, study, "fixture-job", "lecture.txt", "a" * 64, 12)
+            lease = jobs.claim(self.database, "fixture-job")
+            self.assertIsNotNone(lease)
+
+            cleared = await self.client.post(f"{path}/clear_docs", headers=headers)
+            self.assertEqual((cleared.status_code, cleared.json()), (200, {"ok": True}))
+            self.assertFalse(jobs.complete(self.database, lease, lambda _: self.fail("Stale worker published"), "{}"))
+            self.assertFalse(owned_file.exists())
+            self.assertTrue(shared_file.exists())
+            loaded = (await self.client.get(f"{path}/data", headers=headers)).json()
+            self.assertEqual((loaded["notes"], loaded["summary"], loaded["content_type"]), ("Keep my notes", "", "topic"))
+            with self.database.session() as db:
+                self.assertEqual(db.query(Interaction).one().question, "Saved chat")
+
+            deleted = await self.client.delete(f"{path}/delete", headers=headers)
+            self.assertEqual((deleted.status_code, deleted.json()), (200, {"ok": True}))
+            self.assertEqual((await self.client.get(f"{path}/data", headers=headers)).status_code, 404)
+            self.assertEqual((await self.client.get(f"{path}/ingestion/fixture-job", headers=headers)).status_code, 404)

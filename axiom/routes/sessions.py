@@ -1,21 +1,17 @@
 """Study session creation, saved state and removal."""
 
-import os
-
 from flask import current_app, jsonify
 
 from ..auth import current_user, login_required, owned_session
-from ..source_state import clear_source
 from ..web_db import db
 from ..schemas import SessionCreateRequest, NotesRequest
-from ..services import sessions as session_service, jobs
+from ..services import sessions as session_service
 from ..web_input import parse_json
 
 
 @login_required
 def api_create_session():
     study = session_service.create(db.session, current_user(), parse_json(SessionCreateRequest))
-    db.session.commit()
     return jsonify({"ok": True, "sid": study.sid})
 
 
@@ -27,57 +23,21 @@ def api_session_data(sid):
 @login_required
 def api_save_user_notes(sid):
     """Save user-typed notes to the session (used by audio & text sessions)."""
-    s    = owned_session(sid)
-    s.notes = parse_json(NotesRequest).notes
-    db.session.commit()
+    study = owned_session(sid)
+    session_service.save_notes(db.session, study, parse_json(NotesRequest).notes)
     return jsonify({"ok": True})
 
 
 @login_required
 def api_clear_docs(sid):
-    s = owned_session(sid)
-    jobs.supersede(db.session, s)
-    db.session.refresh(s)
-    filename = s.pdf_filename
-    figures = s.figures_filename
-    clear_source(s)
-    db.session.commit()
-    # Remove only session-owned files after the authoritative clear commits;
-    # never delete the shared content-addressed index from a session operation.
-    _remove_session_files(sid, filename, figures)
-
+    session_service.clear_documents(db.session, owned_session(sid), current_app.config["UPLOAD_FOLDER"])
     return jsonify({"ok": True})
 
 
 @login_required
 def api_delete_session(sid):
-    s = owned_session(sid)
-
-    jobs.supersede(db.session, s)
-    db.session.refresh(s)
-    filename = s.pdf_filename
-    figures = s.figures_filename
-    db.session.delete(s)
-    db.session.commit()
-    _remove_session_files(sid, filename, figures)
+    session_service.delete(db.session, owned_session(sid), current_app.config["UPLOAD_FOLDER"])
     return jsonify({"ok": True})
-
-
-def _remove_session_files(sid, filename, figures):
-    uploads = current_app.config["UPLOAD_FOLDER"]
-    names = []
-    figure_name = figures if figures is not None else f"{sid}_figures.json"
-    if figure_name and figure_name.startswith(f"{sid}_") and os.path.basename(figure_name) == figure_name:
-        names.append(figure_name)
-    if filename and filename.startswith(f"{sid}_") and os.path.basename(filename) == filename:
-        names.append(filename)
-    for name in names:
-        try:
-            os.remove(os.path.join(uploads, name))
-        except FileNotFoundError:
-            pass
-        except OSError:
-            current_app.logger.warning("Session file cleanup failed; cleanup reconciliation required")
 
 
 def register_routes(app):

@@ -6,7 +6,10 @@ from .services.errors import ServiceError
 
 
 def parse_json(model):
-    payload = request.get_json(silent=True)
+    return validate_payload(model, request.get_json(silent=True))
+
+
+def validate_payload(model, payload):
     try:
         return model.model_validate(payload)
     except ValidationError as error:

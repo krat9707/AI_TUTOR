@@ -18,6 +18,19 @@ def csrf_token() -> str:
     return token
 
 
+def csrf_rejection(method, headers, login_state):
+    if method in _SAFE_METHODS:
+        return None
+    if headers.get("Sec-Fetch-Site") == "cross-site":
+        return "Cross-site request rejected"
+    expected = login_state.get("csrf_token", "")
+    submitted = headers.get("X-CSRF-Token", "")
+    if (not isinstance(expected, str) or not expected or not submitted
+            or not hmac.compare_digest(expected.encode(), submitted.encode())):
+        return "Invalid or missing CSRF token. Reload the page."
+    return None
+
+
 def security_headers(production: bool, *, private: bool = True) -> dict[str, str]:
     headers = {"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
                "Referrer-Policy": "strict-origin-when-cross-origin"}
@@ -57,16 +70,11 @@ def configure_security(app):
         hosts = app.config.get("AXIOM_TRUSTED_HOSTS", ())
         if hosts and request.host.lower() not in hosts:
             return jsonify(error="Untrusted host"), 400
-        if request.method in _SAFE_METHODS or request.endpoint is None:
+        if request.endpoint is None:
             return None
-        # SameSite is defense in depth, not a replacement for a CSRF token.
-        if request.headers.get("Sec-Fetch-Site") == "cross-site":
-            return jsonify(error="Cross-site request rejected"), 403
-        expected = session.get("csrf_token", "")
-        submitted = request.headers.get("X-CSRF-Token", "")
-        if (not isinstance(expected, str) or not expected or not submitted
-                or not hmac.compare_digest(expected.encode(), submitted.encode())):
-            return jsonify(error="Invalid or missing CSRF token. Reload the page."), 403
+        error = csrf_rejection(request.method, request.headers, session)
+        if error:
+            return jsonify(error=error), 403
         return None
 
     @app.after_request

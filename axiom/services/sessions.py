@@ -1,4 +1,7 @@
 """Study-session business rules independent of an HTTP framework."""
+import logging
+import os
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -6,9 +9,11 @@ from ..ai.providers import accepts_model, get_preferred_model
 from ..ai.retrieval import RAGHelper
 from ..models import StudySession, User
 from ..schemas import SessionCreateRequest
-from ..source_state import source_text
+from ..source_state import clear_source, source_text
 from . import jobs
 from .errors import ServiceError
+
+log = logging.getLogger(__name__)
 
 
 def get_owned(db: Session, user_id: int, sid: str) -> StudySession:
@@ -59,5 +64,42 @@ def create(db: Session, user: User, data: SessionCreateRequest) -> StudySession:
                          time_avail=data.time_available, style=data.learning_style,
                          provider=provider, model=model, content_type=data.content_type)
     db.add(study)
-    db.flush()
+    db.commit()
     return study
+
+
+def save_notes(db: Session, study: StudySession, notes: str):
+    study.notes = notes
+    db.commit()
+
+
+def clear_documents(db: Session, study: StudySession, uploads: str):
+    jobs.supersede(db, study)
+    db.refresh(study)
+    sid, filename, figures = study.sid, study.pdf_filename, study.figures_filename
+    clear_source(study)
+    db.commit()
+    _remove_session_files(uploads, sid, filename, figures)
+
+
+def delete(db: Session, study: StudySession, uploads: str):
+    jobs.supersede(db, study)
+    db.refresh(study)
+    sid, filename, figures = study.sid, study.pdf_filename, study.figures_filename
+    db.delete(study)
+    db.commit()
+    _remove_session_files(uploads, sid, filename, figures)
+
+
+def _remove_session_files(uploads, sid, filename, figures):
+    # Published files belong to the session. Shared embedding indexes may outlive it.
+    figure_name = figures if figures is not None else f"{sid}_figures.json"
+    for name in (filename, figure_name):
+        if not name or not name.startswith(f"{sid}_") or os.path.basename(name) != name:
+            continue
+        try:
+            os.remove(os.path.join(uploads, name))
+        except FileNotFoundError:
+            pass
+        except OSError:
+            log.warning("Session file cleanup failed; cleanup reconciliation required")
