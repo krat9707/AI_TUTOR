@@ -1,9 +1,10 @@
-"""Check Axiom's migration and document queue on a disposable PostgreSQL cluster.
+"""Check Axiom's migration, document queue, and ASGI tutor on disposable PostgreSQL.
 
-Install with `poetry install -E postgres` and put `initdb` and `pg_ctl` on PATH.
+Install with `poetry install -E postgres -E asgi` and put `initdb` and `pg_ctl` on PATH.
 Run `poetry run python scripts/test_postgres.py` from the project directory.
 """
 
+import asyncio
 import os
 import secrets
 import socket
@@ -11,18 +12,22 @@ import subprocess
 import sys
 import unittest
 from datetime import timedelta
+from importlib.util import find_spec
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest.mock import patch
 from uuid import uuid4
 
+import httpx
 from sqlalchemy import URL, select
 from werkzeug.security import generate_password_hash
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from axiom import create_app
+from axiom.ai.assistant import StudyAssistantHandler
 from axiom.database import Database, database_url
 from axiom.migrations import LATEST_VERSION, schema_version, upgrade_database
 from axiom.migrations.transfer import copy_sqlite
@@ -164,6 +169,84 @@ class PostgresTests(unittest.TestCase):
             self.assertIsNone(expired.lease_token)
             self.assertIsNone(expired.lease_until)
             self.assertEqual(session.get(StudySession, earlier.id).raw_text, "Keep this source")
+
+    @unittest.skipUnless(find_spec("fastapi") and find_spec("a2wsgi"), "ASGI extra is optional")
+    def test_asgi_generation_releases_connections_and_rejects_replaced_sources(self):
+        from axiom.asgi import asgi_from_flask
+
+        admin = Database(self.url)
+        self.addCleanup(admin.close)
+        with admin.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+            connection.exec_driver_sql("CREATE DATABASE tutor_fixture")
+        app = create_app({
+            "TESTING": True, "SECRET_KEY": "fixture-only",
+            "DATABASE_URL": str(self.url.set(database="tutor_fixture")),
+            "UPLOAD_FOLDER": str(self.directory / "tutor-uploads"),
+            "DB_POOL_SIZE": 1, "DB_MAX_OVERFLOW": 0, "DB_POOL_TIMEOUT": 1, "AXIOM_TUTOR_CONCURRENCY": 1,
+        })
+        database = app.extensions["axiom_database"]
+        with database.transaction() as session:
+            owner = User(username="student", email="student@example.test", password="fixture-hash")
+            study = StudySession(user=owner, topic="Equations")
+            session.add(study)
+        cookie = app.session_interface.get_signing_serializer(app).dumps({
+            "user_id": owner.id, "csrf_token": "test-token",
+        })
+        headers = {"Cookie": f"session={cookie}", "X-CSRF-Token": "test-token"}
+        path = f"/api/session/{study.sid}"
+        entered, release = Event(), Event()
+
+        def delayed_result():
+            entered.set()
+            if not release.wait(5):
+                raise AssertionError("Generation fixture timed out")
+            return "Outdated generated text"
+
+        async def overlap_requests():
+            asgi = asgi_from_flask(app)
+            async with asgi.router.lifespan_context(asgi), httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=asgi), base_url="http://localhost", headers=headers,
+            ) as client:
+                with (
+                    patch.object(StudyAssistantHandler, "summarize_content", side_effect=delayed_result),
+                    patch.object(StudyAssistantHandler, "generate_notes", return_value="Fresh notes") as generate_notes,
+                ):
+                    summary = asyncio.create_task(client.post(f"{path}/summarize"))
+                    try:
+                        self.assertTrue(await asyncio.to_thread(entered.wait, 3))
+                        # The only database connection must be available while the provider waits.
+                        current = await client.get(f"{path}/data")
+                        self.assertEqual(current.status_code, 200)
+                        cleared = await client.post(f"{path}/clear_docs")
+                        self.assertEqual(cleared.status_code, 200)
+                        # A second provider request waits for the single generation slot.
+                        notes = asyncio.create_task(client.post(f"{path}/notes"))
+                        done, _ = await asyncio.wait([notes], timeout=0.1)
+                        self.assertFalse(done)
+                        generate_notes.assert_not_called()
+                    finally:
+                        release.set()
+                    self.assertEqual((await summary).status_code, 409)
+                    self.assertEqual((await notes).json(), {"ok": True, "result": "Fresh notes"})
+
+                    entered.clear()
+                    release.clear()
+                    generate_notes.side_effect = delayed_result
+                    notes = asyncio.create_task(client.post(f"{path}/notes"))
+                    try:
+                        self.assertTrue(await asyncio.to_thread(entered.wait, 3))
+                        edit = await client.post(f"{path}/save_notes", json={"notes": "Student's own notes"})
+                        self.assertEqual(edit.status_code, 200)
+                    finally:
+                        release.set()
+                    self.assertEqual((await notes).status_code, 409)
+                    with database.session() as session:
+                        saved = session.get(StudySession, study.id)
+                        self.assertEqual((saved.summary, saved.notes, saved.source_generation),
+                                         ("", "Student's own notes", 1))
+                        self.assertEqual(session.scalars(select(Interaction.kind)).all(), ["notes"])
+
+        asyncio.run(overlap_requests())
 
 
 def main():

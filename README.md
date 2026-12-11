@@ -6,7 +6,7 @@ Axiom is an AI study app that brings course materials, tutoring, and practice qu
 
 ## Project goal
 
-Deliver an industry-grade AI tutor with implementation specifications and verified release criteria. Preserve all six study workflows, saved sessions, generated material and provider behavior. The engineering goals cover the ASGI migration strategy, durable storage and workers, tenant isolation, security, AI quality evaluation, performance, recovery and deployment readiness.
+Deliver an industry-grade AI tutor with implementation specifications and verified release criteria. Preserve the six learner workflows and access to saved work. Improve the application and replace legacy implementations as better architecture becomes available. [Project goals and release gates](GOALS.md)
 
 The frontend work adds a responsive React and TypeScript study workspace built with Vite, with accessible motion, same-origin APIs and a reversible migration for each page. Its acceptance criteria include keyboard and touch use, reduced motion, fresh and reopened sessions, and browser parity across all six modes. [Frontend research and implementation plan](FRONTEND_PLAN.md)
 
@@ -23,7 +23,7 @@ Say you’re studying for a database exam. Upload your PDF lecture notes, select
 
 ## How it works
 
-Axiom uses **Python, Flask, and standalone SQLAlchemy** for the backend. Flask renders **Jinja** templates, **JavaScript** handles interactions, and **PDF.js** displays documents in the browser.
+Axiom uses **Python, FastAPI, and SQLAlchemy** for the migrated backend routes. The Flask bridge serves the remaining routes and renders **Jinja** templates. **JavaScript** handles browser interactions, and **PDF.js** displays documents.
 
 1. **Prepare the material.** Axiom extracts text from PDFs, uses OCR for scanned pages when configured, transcribes audio, and fetches YouTube transcripts. [File uploads](axiom/routes/documents.py) · [YouTube transcripts](axiom/routes/youtube.py)
 2. **Find relevant passages.** When a student asks about a source, Axiom retrieves relevant excerpts and sends them to the selected model with the question. This is retrieval-augmented generation (RAG). Search uses Cloudflare or Voyage embeddings when available and falls back to BM25 keyword search. [Retrieval](axiom/ai/retrieval.py) · [Tutor prompts](axiom/ai/prompts.yaml)
@@ -68,7 +68,9 @@ poetry install -E asgi
 poetry run uvicorn axiom.asgi:create_asgi_app --factory --host 127.0.0.1 --port 5051
 ```
 
-FastAPI handles health checks, session creation and reads, saved notes, source clearing, session deletion, PDF/TXT uploads, document upload status, and annotations. Sign-in and study pages use the Flask adapter, and both runtimes use its signed session cookie. Keep using the same worker command for uploads. If this environment uses PostgreSQL, install both extras with `poetry install -E asgi -E postgres`.
+FastAPI handles health checks, session management, PDF/TXT uploads and job status, annotations, study generation, and chat threads. Sign-in and study pages use the Flask adapter, and both runtimes use its signed session cookie. Keep using the same worker command for uploads. If this environment uses PostgreSQL, install both extras with `poetry install -E asgi -E postgres`.
+
+`AXIOM_TUTOR_CONCURRENCY` controls concurrent native generation requests per ASGI process. Its default is 8. Tutor requests return their database connection before calling providers. Generated writes reacquire a connection and check that the source revision is still current.
 
 ## Tests
 
@@ -89,7 +91,7 @@ Run `AXIOM_BROWSER_ASGI=1 npm --prefix tests/browser test` to exercise the same 
 
 ### HTTP security configuration
 
-Local development defaults to `AXIOM_ENV=development`. Production must explicitly set `AXIOM_ENV=production`, a strong stable `SECRET_KEY`, comma-separated exact `AXIOM_TRUSTED_HOSTS` and HTTPS ingress. If Google sign-in is enabled, specify the registered trusted HTTPS `GOOGLE_REDIRECT_URI`. State-changing browser API requests use `X-CSRF-Token` from the page's meta tag and the shared `axiomFetch` helper. Reload a page after authentication changes to obtain its new session token. These controls are preliminary; the deployment is not yet production-ready. See `docs/architecture/implementation-checkpoints.md` for verified changes and unresolved release gates.
+Local development defaults to `AXIOM_ENV=development`. Production must explicitly set `AXIOM_ENV=production`, a strong stable `SECRET_KEY`, comma-separated exact `AXIOM_TRUSTED_HOSTS` and HTTPS ingress. If Google sign-in is enabled, specify the registered trusted HTTPS `GOOGLE_REDIRECT_URI`. State-changing browser API requests use `X-CSRF-Token` from the page's meta tag and the shared `axiomFetch` helper. Reload a page after authentication changes to obtain its new session token. The controls are preliminary. See the [release gates](GOALS.md) for remaining work.
 
 ### Database configuration
 
@@ -97,7 +99,7 @@ Local development defaults to `AXIOM_ENV=development`. Production must explicitl
 
 PostgreSQL uses the `postgresql+psycopg://` dialect. Install the locked driver with `poetry install -E postgres`. Production requires PostgreSQL with `sslmode=verify-full`, in addition to the HTTP security configuration. Set `DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, and `DB_POOL_TIMEOUT` to size the per-process connection pool. Budget connections across web and worker processes.
 
-With `initdb` and `pg_ctl` on your PATH, run `poetry run python scripts/test_postgres.py` to rehearse the transfer on a disposable local cluster. The rehearsal checks schema upgrades, transfer rollback, saved content and new records after migration. It passed on PostgreSQL 18.6 with synthetic data.
+With `initdb` and `pg_ctl` on your PATH, run `poetry run python scripts/test_postgres.py` to rehearse the transfer on a disposable local cluster. The rehearsal checks schema upgrades, transfer rollback, saved content, and new records after migration. Install the ASGI extra as well to verify PostgreSQL concurrency during generation.
 
 ### Migration rehearsal and document jobs
 

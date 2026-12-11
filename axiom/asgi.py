@@ -4,6 +4,7 @@ from contextlib import aclosing, asynccontextmanager
 from io import RawIOBase
 
 from a2wsgi import WSGIMiddleware
+from anyio import CapacityLimiter, to_thread
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
@@ -102,6 +103,7 @@ def asgi_from_flask(flask_app):
     headers = security_headers(production)
     max_body_size = flask_app.config["MAX_CONTENT_LENGTH"]
     uploads = flask_app.config["UPLOAD_FOLDER"]
+    tutor_limiter = CapacityLimiter(flask_app.config["AXIOM_TUTOR_CONCURRENCY"])
 
     def wsgi_app(environ, start_response):
         if not environ.get("CONTENT_LENGTH"):
@@ -160,7 +162,7 @@ def asgi_from_flask(flask_app):
         # Preserve the Flask JSON and signed-cookie response while routes migrate.
         return session_wire_response(flask_app.json.response(payload), status_code, login_state)
 
-    async def session_endpoint(request: Request, operation, *args, body_loader=None, upload_sid=None):
+    async def session_endpoint(request: Request, operation, *args, body_loader=None, upload_sid=None, limiter=None):
         if not host_is_allowed(request):
             return session_response({"error": "Untrusted host"}, 400)
         cookie_header = "; ".join(request.headers.getlist("cookie"))
@@ -173,7 +175,7 @@ def asgi_from_flask(flask_app):
             return session_response({"error": error}, 403, login_state)
 
         if body_loader is None:
-            return await run_in_threadpool(authenticated_operation, operation, login_state, *args)
+            return await to_thread.run_sync(authenticated_operation, operation, login_state, *args, limiter=limiter)
         if login_state.get("user_id") is None:
             return session_response({"error": "Not authenticated"}, 401, login_state)
         if upload_sid is not None:
@@ -182,7 +184,8 @@ def asgi_from_flask(flask_app):
                 return rejected
         try:
             async with body_loader(request, max_body_size) as body:
-                return await run_in_threadpool(authenticated_operation, operation, login_state, *args, body)
+                return await to_thread.run_sync(authenticated_operation, operation, login_state, *args, body,
+                                                limiter=limiter)
         except HTTPException as error:
             return session_wire_response(error.get_response(), error.code, login_state)
 
@@ -316,7 +319,8 @@ def asgi_from_flask(flask_app):
 
                 return route.run(db, user, uploads, sid, tid, read_json)
 
-            return await session_endpoint(request, operate, body_loader=_json_body if route.body else None)
+            return await session_endpoint(request, operate, body_loader=_json_body if route.body else None,
+                                          limiter=tutor_limiter if route.generates else None)
         return handle
 
     for route in TUTOR_ROUTES:

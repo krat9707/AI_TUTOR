@@ -19,6 +19,7 @@ class TutorRoute:
     method: str = "POST"
     body: str | None = None
     failure_status: int = 500
+    generates: bool = True
 
     @property
     def path(self):
@@ -37,9 +38,15 @@ class TutorRoute:
                 data = data or {}
             args.append(data)
         ctx = study.StudyContext(db, session, user, uploads)
+        if self.generates:
+            # Keep the loaded request state and return the connection before the provider call.
+            db.expunge(session)
+            db.expunge(user)
+            db.rollback()
         try:
             return self.operation(ctx, *args)
         except ServiceError:
+            db.rollback()
             raise
         except Exception as error:
             db.rollback()
@@ -62,11 +69,11 @@ TUTOR_ROUTES = (
     TutorRoute("api_rag_query", "rag_query", study.rag_query, body="required"),
     TutorRoute("api_text_chapters", "text_chapters", study.text_chapters),
     TutorRoute("api_text_explain", "text_explain", study.text_explain, body="required"),
-    TutorRoute("api_get_threads", "threads", chat.threads, method="GET"),
-    TutorRoute("api_new_thread", "thread/new", chat.new_thread),
-    TutorRoute("api_thread_messages", "thread/{tid}/messages", chat.messages, method="GET"),
-    TutorRoute("api_rename_thread", "thread/{tid}/rename", chat.rename, body="validated"),
-    TutorRoute("api_delete_thread", "thread/{tid}/delete", chat.delete, method="DELETE"),
+    TutorRoute("api_get_threads", "threads", chat.threads, method="GET", generates=False),
+    TutorRoute("api_new_thread", "thread/new", chat.new_thread, generates=False),
+    TutorRoute("api_thread_messages", "thread/{tid}/messages", chat.messages, method="GET", generates=False),
+    TutorRoute("api_rename_thread", "thread/{tid}/rename", chat.rename, body="validated", generates=False),
+    TutorRoute("api_delete_thread", "thread/{tid}/delete", chat.delete, method="DELETE", generates=False),
     TutorRoute("api_chat_message", "thread/{tid}/chat", chat.send, body="validated", failure_status=502),
     TutorRoute("api_chat_quiz", "thread/{tid}/quiz", chat.quiz, body="validated", failure_status=502),
 )

@@ -191,7 +191,7 @@ def read_status(db: Session, user_id: int, sid: str, job_id: str) -> dict:
 
 
 def lock_generation(db: Session, session_id: int, generation: int) -> StudySession:
-    """Guard publication by synchronous audio/YouTube paths during their transition."""
+    """Lock the current source revision for publication."""
     _write_lock(db)
     study = db.scalar(select(StudySession).where(StudySession.id == session_id,
                       StudySession.source_generation == generation).with_for_update().execution_options(populate_existing=True))

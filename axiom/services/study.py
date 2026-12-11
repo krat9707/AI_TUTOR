@@ -3,12 +3,14 @@
 import json
 import logging
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 from sqlalchemy.orm import Session
 
 from ..markdown import render_session_markdown
 from ..models import Interaction, StudySession, User
+from . import jobs
 from .errors import ServiceError
 from .tutoring import build_handler
 
@@ -25,18 +27,27 @@ class StudyContext:
     def handler(self):
         return build_handler(self.study, self.user, self.cache_dir)
 
+    @contextmanager
+    def publish(self):
+        """Save against the same source revision that the provider saw."""
+        current = jobs.lock_generation(self.db, self.study.id, self.study.source_generation)
+        if current.user_id != self.user.id:
+            raise ServiceError("Not found", 404)
+        yield current
+        self.db.commit()
+
 
 def analyze(ctx):
     result = ctx.handler().analyze_student()
-    ctx.study.analysis = result
-    ctx.db.commit()
+    with ctx.publish() as study:
+        study.analysis = result
     return {"ok": True, "result": result}
 
 
 def roadmap(ctx):
     steps = ctx.handler().generate_roadmap_structured()
-    ctx.study.roadmap = json.dumps(steps)
-    ctx.db.commit()
+    with ctx.publish() as study:
+        study.roadmap = json.dumps(steps)
     return {"ok": True, "roadmap": steps}
 
 
@@ -47,8 +58,8 @@ def resources(ctx):
     except Exception:
         log.warning("Study resource search failed")
         result = f"## Resources for {ctx.study.topic}\n\nResource search encountered an error. Please retry."
-    ctx.study.resources = result
-    ctx.db.commit()
+    with ctx.publish() as study:
+        study.resources = result
     return {"ok": True, "result": result}
 
 
@@ -58,9 +69,9 @@ def quiz(ctx, data):
         focus_areas="Generate all questions in English only",
         num_questions=_integer(data.get("num_questions", 5), "num_questions"),
     )
-    ctx.db.add(Interaction(session_id=ctx.study.id, kind="quiz",
-                           question=f"Quiz — {data.get('num_questions', 5)}q", answer=result))
-    ctx.db.commit()
+    with ctx.publish() as study:
+        ctx.db.add(Interaction(session_id=study.id, kind="quiz",
+                               question=f"Quiz — {data.get('num_questions', 5)}q", answer=result))
     return {"ok": True, "result": result}
 
 
@@ -70,8 +81,8 @@ def tutor(ctx, data):
         raise ServiceError("Question required")
     result = ctx.handler().get_tutoring(question, data.get("context", ""))
     result_html = render_session_markdown(result)
-    ctx.db.add(Interaction(session_id=ctx.study.id, kind="chat", question=question, answer=result))
-    ctx.db.commit()
+    with ctx.publish() as study:
+        ctx.db.add(Interaction(session_id=study.id, kind="chat", question=question, answer=result))
     return {"ok": True, "result": result, "result_html": result_html}
 
 
@@ -108,8 +119,8 @@ def key_concepts(ctx, data):
     clean = [str(item).strip() for item in concepts if item and str(item).strip()]
     if not clean:
         raise ServiceError("AI returned empty concepts.", 422)
-    study.key_concepts_json = json.dumps(clean)
-    ctx.db.commit()
+    with ctx.publish() as current:
+        current.key_concepts_json = json.dumps(clean)
     return {"ok": True, "concepts": clean, "cached": False}
 
 
@@ -151,17 +162,19 @@ def exam(ctx, data):
 def summarize(ctx):
     result = ctx.handler().summarize_content()
     result_html = render_session_markdown(result)
-    ctx.study.summary = result
-    ctx.db.add(Interaction(session_id=ctx.study.id, kind="summary", question="Auto-summary", answer=result))
-    ctx.db.commit()
+    with ctx.publish() as study:
+        study.summary = result
+        ctx.db.add(Interaction(session_id=study.id, kind="summary", question="Auto-summary", answer=result))
     return {"ok": True, "result": result, "result_html": result_html}
 
 
 def notes(ctx):
     result = ctx.handler().generate_notes()
-    ctx.study.notes = result
-    ctx.db.add(Interaction(session_id=ctx.study.id, kind="notes", question="Study notes", answer=result))
-    ctx.db.commit()
+    with ctx.publish() as study:
+        if study.notes != ctx.study.notes:
+            raise ServiceError("Notes changed while generating. Please retry.", 409)
+        study.notes = result
+        ctx.db.add(Interaction(session_id=study.id, kind="notes", question="Study notes", answer=result))
     return {"ok": True, "result": result}
 
 
@@ -172,8 +185,8 @@ def rag_query(ctx, data):
     handler = ctx.handler()
     result = handler.query_documents(question)
     chunks = handler.get_document_count()
-    ctx.db.add(Interaction(session_id=ctx.study.id, kind="rag", question=question, answer=result))
-    ctx.db.commit()
+    with ctx.publish() as study:
+        ctx.db.add(Interaction(session_id=study.id, kind="rag", question=question, answer=result))
     return {"ok": True, "result": result, "chunks": chunks}
 
 

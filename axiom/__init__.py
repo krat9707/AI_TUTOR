@@ -31,6 +31,7 @@ def create_app(config=None):
         DB_POOL_SIZE=int(os.getenv("DB_POOL_SIZE", "5")),
         DB_MAX_OVERFLOW=int(os.getenv("DB_MAX_OVERFLOW", "2")),
         DB_POOL_TIMEOUT=int(os.getenv("DB_POOL_TIMEOUT", "15")),
+        AXIOM_TUTOR_CONCURRENCY=int(os.getenv("AXIOM_TUTOR_CONCURRENCY", "8")),
         UPLOAD_FOLDER=os.getenv("AXIOM_UPLOAD_DIR") or str(root / "uploads"),
         MAX_CONTENT_LENGTH=32 * 1024 * 1024,
     )

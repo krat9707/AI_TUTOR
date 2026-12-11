@@ -63,15 +63,14 @@ def send(ctx, tid, payload):
         lines.append(f"{role}: {message.content}")
     result = handler.get_tutoring(student_question=data.message, context="\n".join(lines))
     name = data.thread_name
-    ctx.db.add(Interaction(session_id=ctx.study.id, kind="chat", question=data.message,
-                           answer=result, thread_id=tid, thread_name=name))
-    ctx.db.flush()
-    if _thread(ctx, tid).count() <= 1:
-        name = data.message[:80].strip()
-        _thread(ctx, tid).update({"thread_name": name})
-
     result_html = render_session_markdown(result)
-    ctx.db.commit()
+    with ctx.publish() as study:
+        ctx.db.add(Interaction(session_id=study.id, kind="chat", question=data.message,
+                               answer=result, thread_id=tid, thread_name=name))
+        ctx.db.flush()
+        if _thread(ctx, tid).count() <= 1:
+            name = data.message[:80].strip()
+            _thread(ctx, tid).update({"thread_name": name})
     return {"ok": True, "result": result, "thread_name": name, "result_html": result_html}
 
 
@@ -86,9 +85,9 @@ def quiz(ctx, tid, data):
             or not isinstance(difficulty, str) or not isinstance(name, str) or len(name) > 200):
         raise ServiceError("Invalid quiz fields")
     result = ctx.handler().generate_quiz(difficulty_level=difficulty, focus_areas=hint, num_questions=count)
-    ctx.db.add(Interaction(session_id=ctx.study.id, kind="quiz", question=f"Quiz: {hint}",
-                           answer=result, thread_id=tid, thread_name=name))
-    ctx.db.commit()
+    with ctx.publish() as study:
+        ctx.db.add(Interaction(session_id=study.id, kind="quiz", question=f"Quiz: {hint}",
+                               answer=result, thread_id=tid, thread_name=name))
     return {"ok": True, "result": result}
 
 
