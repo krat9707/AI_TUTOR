@@ -34,7 +34,7 @@ jobs:
         run: |
           python -m pip install poetry==2.3.2
           poetry check --lock
-          poetry install --no-interaction -E postgres
+          poetry install --no-interaction -E postgres -E asgi
 
       - name: Run offline Python tests
         run: poetry run python scripts/test_offline.py
@@ -55,4 +55,10 @@ jobs:
 
       - name: Run browser tests
         working-directory: tests/browser
+        run: npm test
+
+      - name: Run browser tests under ASGI
+        working-directory: tests/browser
+        env:
+          AXIOM_BROWSER_ASGI: '1'
         run: npm test

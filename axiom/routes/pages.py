@@ -1,10 +1,9 @@
 """Page rendering, session views and health checks."""
 
 from flask import current_app, jsonify, redirect, render_template, url_for
-from ..migrations import assert_current
-
 from ..ai.providers import available_models
 from ..auth import current_user, owned_session
+from ..health import database_ready
 from ..models import Interaction, StudySession
 from ..web_db import db
 
@@ -107,11 +106,9 @@ def health_live():
 
 
 def health_ready():
-    try:
-        assert_current(db.engine)
-    except Exception:
-        return jsonify(status="unavailable"), 503
-    return jsonify(status="ready")
+    if database_ready(db.engine):
+        return jsonify(status="ready")
+    return jsonify(status="unavailable"), 503
 
 
 def register_routes(app):

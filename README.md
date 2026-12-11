@@ -59,6 +59,17 @@ PDF uploads and pasted/uploaded text use this worker. The browser shows job prog
 
 Open Axiom in your browser and create an account to reach the dashboard. [Open the local app](http://127.0.0.1:5000)
 
+### Try the ASGI entry point
+
+After the explicit database upgrade, install the optional ASGI dependencies and launch on a separate local port.
+
+```sh
+poetry install -E asgi
+poetry run uvicorn axiom.asgi:create_asgi_app --factory --host 127.0.0.1 --port 5051
+```
+
+FastAPI handles `/health/live` and `/health/ready`. The existing study pages, authentication, and APIs run through the Flask adapter. Keep using the same worker command for uploads. If this environment uses PostgreSQL, install both extras with `poetry install -E asgi -E postgres`.
+
 ## Tests
 
 ```sh
@@ -73,6 +84,8 @@ npm --prefix tests/browser ci --omit=optional --ignore-scripts
 npm --prefix tests/browser exec -- playwright install --only-shell chromium firefox webkit
 npm --prefix tests/browser test
 ```
+
+Run `AXIOM_BROWSER_ASGI=1 npm --prefix tests/browser test` to exercise the same browser journeys through ASGI after installing the `asgi` extra.
 
 ### HTTP security configuration
 

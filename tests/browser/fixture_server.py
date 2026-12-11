@@ -51,6 +51,19 @@ def deny_network(*args, **kwargs):
     raise AssertionError("Browser fixtures cannot make outbound connections")
 
 
+def serve(app):
+    if os.getenv("AXIOM_BROWSER_ASGI") == "1":
+        import uvicorn
+
+        from axiom.asgi import asgi_from_flask
+
+        uvicorn.run(asgi_from_flask(app), host="127.0.0.1", port=5057,
+                    lifespan="on", ws="none", log_level="warning")
+    else:
+        with make_server("127.0.0.1", 5057, app, threaded=True) as server:
+            server.serve_forever()
+
+
 def main():
     logging.getLogger("werkzeug").setLevel(logging.WARNING)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
@@ -72,8 +85,6 @@ def main():
         stack.callback(web_database.close)
         worker_database = Database(web_database.engine.url)
         stack.callback(worker_database.close)
-        server = make_server("127.0.0.1", 5057, app, threaded=True)
-        stack.callback(server.server_close)
 
         stop = threading.Event()
 
@@ -84,7 +95,7 @@ def main():
         worker = threading.Thread(target=work, daemon=True)
         worker.start()
         try:
-            server.serve_forever()
+            serve(app)
         finally:
             stop.set()
             worker.join(timeout=10)

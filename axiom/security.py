@@ -18,6 +18,16 @@ def csrf_token() -> str:
     return token
 
 
+def security_headers(production: bool, *, private: bool = True) -> dict[str, str]:
+    headers = {"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
+               "Referrer-Policy": "strict-origin-when-cross-origin"}
+    if production:
+        headers["Strict-Transport-Security"] = "max-age=31536000"
+    if private:
+        headers["Cache-Control"] = "private, no-store"
+    return headers
+
+
 def configure_security(app):
     production = app.config["AXIOM_ENV"] == "production"
     if app.config["AXIOM_ENV"] not in {"development", "test", "production"}:
@@ -60,12 +70,6 @@ def configure_security(app):
         return None
 
     @app.after_request
-    def security_headers(response):
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["X-Frame-Options"] = "DENY"
-        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-        if production:
-            response.headers["Strict-Transport-Security"] = "max-age=31536000"
-        if request.endpoint != "static":
-            response.headers["Cache-Control"] = "private, no-store"
+    def apply_security_headers(response):
+        response.headers.update(security_headers(production, private=request.endpoint != "static"))
         return response
