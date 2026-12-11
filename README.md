@@ -4,6 +4,12 @@ Axiom is an AI study app that brings course materials, tutoring, and practice qu
 
 **Live demo** · _Hosted link coming soon_
 
+## Project goal
+
+Deliver an industry-grade AI tutor with implementation specifications and verified release criteria. Preserve all six study workflows, saved sessions, generated material and provider behavior. The engineering goals cover the ASGI migration strategy, durable storage and workers, tenant isolation, security, AI quality evaluation, performance, recovery and deployment readiness.
+
+The frontend work adds a responsive React and TypeScript study workspace built with Vite, with accessible motion, same-origin APIs and a reversible migration for each page. Its acceptance criteria include keyboard and touch use, reduced motion, fresh and reopened sessions, and browser parity across all six modes. [Frontend research and implementation plan](FRONTEND_PLAN.md)
+
 ## Axiom in action
 
 Say you’re studying for a database exam. Upload your PDF lecture notes, select a paragraph about indexes, and ask the tutor to explain it with an example. Then generate a quiz from the same notes to see what you can answer on your own.

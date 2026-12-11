@@ -50,3 +50,4 @@ logs/
 .hf_cache
 
 docs/
+*.md
