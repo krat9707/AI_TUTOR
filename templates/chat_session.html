@@ -1,13 +1,13 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta name="csrf-token" content="{{ csrf_token() }}"/>
-  <script src="{{ url_for('static', filename='js/api.js') }}"></script>
+  <meta name="csrf-token" content="{{ csrf_token }}"/>
+  <script src="{{ asset_url('js/api.js') }}"></script>
   <meta charset="UTF-8"/>
   <meta name="viewport" content="width=device-width,initial-scale=1.0"/>
   <title>{{ session.topic or 'Chat' }} — Axiom</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/chat_session.css') }}"/>
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/markdown.css') }}"/>
+  <link rel="stylesheet" href="{{ asset_url('css/chat_session.css') }}"/>
+  <link rel="stylesheet" href="{{ asset_url('css/markdown.css') }}"/>
   <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/CustomEase.min.js"></script>
@@ -84,11 +84,11 @@
 </div>
 
 <div class="toast" id="toast"></div>
-<script src="{{ url_for('static', filename='js/chat_session.js', v=2) }}"></script>
+<script src="{{ asset_url('js/chat_session.js', v=2) }}"></script>
 <script>
   const SESSION_ID    = "{{ session.sid }}";
   const SESSION_TOPIC = {{ session.topic | tojson }};
 </script>
-  <script src="{{ url_for('static', filename='js/ingestion_status.js') }}"></script>
+  <script src="{{ asset_url('js/ingestion_status.js') }}"></script>
 </body>
 </html>

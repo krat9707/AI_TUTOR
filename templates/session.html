@@ -1,13 +1,13 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta name="csrf-token" content="{{ csrf_token() }}"/>
-  <script src="{{ url_for('static', filename='js/api.js') }}"></script>
+  <meta name="csrf-token" content="{{ csrf_token }}"/>
+  <script src="{{ asset_url('js/api.js') }}"></script>
   <meta charset="UTF-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
   <title>{{ session.topic or 'Session' }} — Axiom</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/session.css') }}?v=3"/>
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/markdown.css') }}"/>
+  <link rel="stylesheet" href="{{ asset_url('css/session.css') }}?v=3"/>
+  <link rel="stylesheet" href="{{ asset_url('css/markdown.css') }}"/>
 
   <!-- Lucide icons -->
   <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
@@ -441,7 +441,7 @@
     if (typeof lucide !== 'undefined') lucide.createIcons();
   });
 </script>
-<script src="{{ url_for('static', filename='js/session.js') }}?v=5"></script>
+<script src="{{ asset_url('js/session.js') }}?v=5"></script>
 <script>
   // Re-run lucide only when new [data-lucide] elements appear, with debounce to prevent loops
   let _lucideDebounce = null;
@@ -461,6 +461,6 @@
   });
   _lucideObserver.observe(document.body, { childList: true, subtree: true });
 </script>
-  <script src="{{ url_for('static', filename='js/ingestion_status.js') }}"></script>
+  <script src="{{ asset_url('js/ingestion_status.js') }}"></script>
 </body>
 </html>

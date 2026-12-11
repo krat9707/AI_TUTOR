@@ -20,7 +20,7 @@ from axiom.migrations import LATEST_VERSION, assert_current, schema_version, upg
 from axiom.migrations.v0001_baseline import metadata as baseline
 from axiom.models import Interaction, StudySession, User
 from axiom.migrations.transfer import copy_sqlite
-from axiom.web_db import db
+from http_fixture import client_for
 
 
 class DatabaseTests(unittest.TestCase):
@@ -89,20 +89,20 @@ class DatabaseTests(unittest.TestCase):
 
     def test_web_startup_does_not_migrate_non_test_database(self):
         with patch.dict(os.environ, {"AXIOM_ENV": "development", "DATABASE_URL": ""}):
-            config = {"AXIOM_ENV": "development", "TESTING": False, "SECRET_KEY": "fixture", "SQLALCHEMY_DATABASE_URI": str(self.database.engine.url), "UPLOAD_FOLDER": str(self.root / "uploads")}
+            config = {"AXIOM_ENV": "development", "TESTING": False, "SECRET_KEY": "fixture", "DATABASE_URL": str(self.database.engine.url), "UPLOAD_FOLDER": str(self.root / "uploads")}
             with self.assertRaisesRegex(RuntimeError, "explicit migration"):
                 create_app(config)
             self.assertFalse(self.path.exists())
             upgrade_database(self.database.engine)
             app = create_app(config)
-            self.assertEqual(app.test_client().get("/health/live").status_code, 200)
-            self.assertEqual(app.test_client().get("/health/ready").json["status"], "ready")
-            self.addCleanup(app.extensions["axiom_database"].close)
-            with app.app_context():
-                db.session.add(User(username="not-committed", email="fixture@example.test", password="fixture-hash"))
-                db.session.flush()
-            with app.app_context():
-                self.assertEqual(db.session.scalars(select(User)).all(), [])
+            client = client_for(self, app)
+            self.assertEqual(client.get("/health/live").status_code, 200)
+            self.assertEqual(client.get("/health/ready").json()["status"], "ready")
+            with app.state.database.session() as db:
+                db.add(User(username="not-committed", email="fixture@example.test", password="fixture-hash"))
+                db.flush()
+            with app.state.database.session() as db:
+                self.assertEqual(db.scalars(select(User)).all(), [])
 
     def test_copy_sqlite_preserves_accounts_relationships_and_content(self):
         upgrade_database(self.database.engine)

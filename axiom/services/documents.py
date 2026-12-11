@@ -1,4 +1,4 @@
-"""Document submission and annotation persistence shared by both web runtimes."""
+"""Document submission and annotation persistence."""
 
 import json
 from dataclasses import dataclass, field

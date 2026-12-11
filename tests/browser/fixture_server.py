@@ -1,6 +1,5 @@
 """Serve the real Axiom app and worker with disposable browser-test data."""
 
-import logging
 import os
 import secrets
 import signal
@@ -13,10 +12,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from flask import send_file
+from fastapi.responses import Response
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
-from werkzeug.serving import make_server
+import uvicorn
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
@@ -43,29 +42,14 @@ def fixture_pdf():
         page.rotate(rotation)
     buffer = BytesIO()
     writer.write(buffer)
-    buffer.seek(0)
-    return send_file(buffer, mimetype="application/pdf")
+    return Response(buffer.getvalue(), media_type="application/pdf")
 
 
 def deny_network(*args, **kwargs):
     raise AssertionError("Browser fixtures cannot make outbound connections")
 
 
-def serve(app):
-    if os.getenv("AXIOM_BROWSER_ASGI") == "1":
-        import uvicorn
-
-        from axiom.asgi import asgi_from_flask
-
-        uvicorn.run(asgi_from_flask(app), host="127.0.0.1", port=5057,
-                    lifespan="on", ws="none", log_level="warning")
-    else:
-        with make_server("127.0.0.1", 5057, app, threaded=True) as server:
-            server.serve_forever()
-
-
 def main():
-    logging.getLogger("werkzeug").setLevel(logging.WARNING)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     with ExitStack() as stack:
         root = Path(stack.enter_context(TemporaryDirectory(prefix="axiom-browser-")))
@@ -86,10 +70,10 @@ def main():
         app = create_app({
             "TESTING": True, "AXIOM_ENV": "test", "SECRET_KEY": secrets.token_hex(32),
             "AXIOM_TRUSTED_HOSTS": ("127.0.0.1:5057",), "UPLOAD_FOLDER": uploads,
-            "SQLALCHEMY_DATABASE_URI": f"sqlite:///{root / 'fixture.db'}",
+            "DATABASE_URL": f"sqlite:///{root / 'fixture.db'}",
         })
-        app.add_url_rule("/_fixtures/lecture.pdf", view_func=fixture_pdf)
-        web_database = app.extensions["axiom_database"]
+        app.add_api_route("/_fixtures/lecture.pdf", fixture_pdf)
+        web_database = app.state.database
         stack.callback(web_database.close)
         worker_database = Database(web_database.engine.url)
         stack.callback(worker_database.close)
@@ -103,7 +87,7 @@ def main():
         worker = threading.Thread(target=work, daemon=True)
         worker.start()
         try:
-            serve(app)
+            uvicorn.run(app, host="127.0.0.1", port=5057, lifespan="on", ws="none", log_level="warning")
         finally:
             stop.set()
             worker.join(timeout=10)

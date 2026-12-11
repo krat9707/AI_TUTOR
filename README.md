@@ -23,9 +23,9 @@ Say you’re studying for a database exam. Upload your PDF lecture notes, select
 
 ## How it works
 
-Axiom uses **Python, FastAPI, and SQLAlchemy** for the migrated backend routes. The Flask bridge serves the remaining routes and renders **Jinja** templates. **JavaScript** handles browser interactions, and **PDF.js** displays documents.
+Axiom uses **Python, FastAPI, and SQLAlchemy** for the backend. FastAPI renders **Jinja** templates and serves static assets. **JavaScript** handles browser interactions, and **PDF.js** displays documents.
 
-1. **Prepare the material.** Axiom extracts text from PDFs, uses OCR for scanned pages when configured, transcribes audio, and fetches YouTube transcripts. [File uploads](axiom/routes/documents.py) · [YouTube transcripts](axiom/routes/youtube.py)
+1. **Prepare the material.** Axiom extracts text from PDFs, uses OCR for scanned pages when configured, transcribes audio, and fetches YouTube transcripts. [File uploads](axiom/services/documents.py) · [YouTube transcripts](axiom/services/youtube.py)
 2. **Find relevant passages.** When a student asks about a source, Axiom retrieves relevant excerpts and sends them to the selected model with the question. This is retrieval-augmented generation (RAG). Search uses Cloudflare or Voyage embeddings when available and falls back to BM25 keyword search. [Retrieval](axiom/ai/retrieval.py) · [Tutor prompts](axiom/ai/prompts.yaml)
 3. **Save progress.** SQLAlchemy stores accounts, sessions, notes, and interactions in SQLite by default. PostgreSQL is supported and required for production configuration. Uploaded files and cached indexes are stored on disk so the app can reopen the material later. [Data models](axiom/models.py) · [Session restoration](axiom/services/tutoring.py)
 
@@ -36,7 +36,7 @@ You’ll need Git, Python 3.11 or later, and Poetry.
 ```sh
 git clone https://github.com/krat9707/AI_TUTOR.git
 cd AI_TUTOR
-poetry install -E asgi
+poetry install
 cp .env.example .env
 poetry run python -c "import secrets; print(secrets.token_hex(32))"
 ```
@@ -67,7 +67,7 @@ The local launcher starts FastAPI through Uvicorn. To run Uvicorn directly on an
 poetry run uvicorn axiom.asgi:create_asgi_app --factory --host 127.0.0.1 --port 5051
 ```
 
-FastAPI handles all API endpoints, Google sign-in, and access to saved audio and PDF files. Flask still renders HTML pages and serves static assets through the ASGI bridge. Both use the same signed session cookie. If this environment uses PostgreSQL, install both extras with `poetry install -E asgi -E postgres`.
+FastAPI handles the web application, including pages, static assets, Google sign-in, and protected media. The signing key and session format carry over across the runtime cutover. For PostgreSQL, use `poetry install -E postgres`.
 
 `AXIOM_TUTOR_CONCURRENCY` controls concurrent native generation requests per ASGI process. Its default is 8. Tutor requests return their database connection before calling providers. Generated writes reacquire a connection and check that the source revision is still current.
 
@@ -86,8 +86,6 @@ npm --prefix tests/browser exec -- playwright install --only-shell chromium fire
 npm --prefix tests/browser test
 ```
 
-Run `AXIOM_BROWSER_ASGI=1 npm --prefix tests/browser test` to exercise the same browser journeys through ASGI after installing the `asgi` extra.
-
 ### HTTP security configuration
 
 Local development defaults to `AXIOM_ENV=development`. Production must explicitly set `AXIOM_ENV=production`, a strong stable `SECRET_KEY`, comma-separated exact `AXIOM_TRUSTED_HOSTS` and HTTPS ingress. If Google sign-in is enabled, specify the registered trusted HTTPS `GOOGLE_REDIRECT_URI`. State-changing browser API requests use `X-CSRF-Token` from the page's meta tag and the shared `axiomFetch` helper. Reload a page after authentication changes to obtain its new session token. The controls are preliminary. See the [release gates](GOALS.md) for remaining work.
@@ -98,7 +96,7 @@ Local development defaults to `AXIOM_ENV=development`. Production must explicitl
 
 PostgreSQL uses the `postgresql+psycopg://` dialect. Install the locked driver with `poetry install -E postgres`. Production requires PostgreSQL with `sslmode=verify-full`, in addition to the HTTP security configuration. Set `DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, and `DB_POOL_TIMEOUT` to size the per-process connection pool. Budget connections across web and worker processes.
 
-With `initdb` and `pg_ctl` on your PATH, run `poetry run python scripts/test_postgres.py` to rehearse the transfer on a disposable local cluster. The rehearsal checks schema upgrades, transfer rollback, saved content, and new records after migration. Install the ASGI extra as well to verify PostgreSQL concurrency during generation.
+With `initdb` and `pg_ctl` on your PATH, run `poetry run python scripts/test_postgres.py` to rehearse the transfer on a disposable local cluster. The rehearsal checks schema upgrades, transfer rollback, saved content, and new records after migration. It also checks PostgreSQL concurrency during generation.
 
 ### Migration rehearsal and document jobs
 

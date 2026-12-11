@@ -1,5 +1,4 @@
 """Synthetic end-to-end queue tests and lease/fencing regressions."""
-import io
 import os
 import re
 import threading
@@ -15,7 +14,7 @@ from unittest.mock import patch
 
 from sqlalchemy import select
 
-from axiom import create_app
+from http_fixture import client_for, make_app
 from axiom.database import Database, database_url
 from axiom.models import IngestionJob, StudySession, utc_now
 from axiom.services import jobs
@@ -30,10 +29,9 @@ class IngestionTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {key: "" for key in (
             "GROQ_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY", "VOYAGE_API_KEY", "CLOUDFLARE_ACCOUNT_ID",
             "CLOUDFLARE_API_TOKEN", "PADDLEOCR_ACCESS_TOKEN", "LLAMA_CLOUD_API_KEY", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET")}))
-        self.config = {"TESTING": True, "SECRET_KEY": "fixture", "SQLALCHEMY_DATABASE_URI": f"sqlite:///{self.root / 'db.sqlite'}", "UPLOAD_FOLDER": str(self.uploads)}
-        self.app = create_app(self.config)
-        self.addCleanup(self.app.extensions["axiom_database"].close)
-        self.client = self.app.test_client()
+        self.config = {"TESTING": True, "SECRET_KEY": "fixture", "DATABASE_URL": f"sqlite:///{self.root / 'db.sqlite'}", "UPLOAD_FOLDER": str(self.uploads)}
+        self.app = make_app(self, self.config)
+        self.client = client_for(self, self.app)
         self.worker = Database(database_url(None, self.root / "db.sqlite"))
         self.addCleanup(self.worker.close)
         self.register(self.client, "one")
@@ -41,7 +39,7 @@ class IngestionTests(unittest.TestCase):
         self.sid = self.create(self.client, self.headers)
 
     def csrf(self, client, page):
-        html = client.get(page).get_data(as_text=True)
+        html = client.get(page).text
         token = re.search(r'<meta name="csrf-token" content="([^\"]+)"', html).group(1)
         return {"X-CSRF-Token": token}
 
@@ -50,40 +48,38 @@ class IngestionTests(unittest.TestCase):
                                      json={"username": name, "email": name + "@example.test", "password": "fixture-password"}).status_code, 200)
 
     def create(self, client, headers):
-        return client.post("/api/session/create", headers=headers, json={"topic": "Fixture", "content_type": "text"}).json["sid"]
+        return client.post("/api/session/create", headers=headers, json={"topic": "Fixture", "content_type": "text"}).json()["sid"]
 
     def enqueue(self, data: bytes, name="lesson.txt", sid=None):
         sid = sid or self.sid
         result = self.client.post(f"/api/session/{sid}/upload_doc", headers={**self.headers, "Prefer": "respond-async"},
-                                  data={"file": (io.BytesIO(data), name)})
-        self.assertEqual(result.status_code, 202, result.get_data(as_text=True))
-        return result.json["job_id"]
+                                  files={"file": (name, data)})
+        self.assertEqual(result.status_code, 202, result.text)
+        return result.json()["job_id"]
 
     def status(self, job_id, sid=None, client=None):
         return (client or self.client).get(f"/api/session/{sid or self.sid}/ingestion/{job_id}")
 
     def test_async_upload_survives_web_restart_and_worker_publishes(self):
         job_id = self.enqueue(b"Synthetic geometry lesson")
-        self.assertEqual(self.status(job_id).json["status"], "queued")
-        self.assertEqual(self.client.get(f"/api/session/{self.sid}/data").json["doc_count"], 0)
+        self.assertEqual(self.status(job_id).json()["status"], "queued")
+        self.assertEqual(self.client.get(f"/api/session/{self.sid}/data").json()["doc_count"], 0)
         spool = LocalDocumentSpool(self.uploads)
         self.assertTrue(spool.path(job_id).is_file())
-        restarted = create_app(self.config)
-        self.addCleanup(restarted.extensions["axiom_database"].close)
-        # A standalone worker has its own engine and no Flask application context.
+        restarted = make_app(self, self.config)
+        # A standalone worker has its own engine and no web application context.
         self.assertTrue(process_once(self.worker, str(self.uploads)))
         self.assertFalse(process_once(self.worker, str(self.uploads)))
         self.assertFalse(spool.path(job_id).exists())
-        response = self.status(job_id).json
+        response = self.status(job_id).json()
         self.assertEqual(response["status"], "succeeded")
         self.assertGreater(response["result"]["chunks"], 0)
-        with restarted.app_context():
-            from axiom.web_db import db
-            self.assertEqual(db.session.scalar(select(StudySession).where(StudySession.sid == self.sid)).raw_text, "Synthetic geometry lesson")
+        with restarted.state.database.session() as db:
+            self.assertEqual(db.scalar(select(StudySession).where(StudySession.sid == self.sid)).raw_text, "Synthetic geometry lesson")
 
     def test_status_is_scoped_to_account_and_session(self):
         job_id = self.enqueue(b"Synthetic private lesson")
-        other = self.app.test_client()
+        other = client_for(self, self.app)
         self.register(other, "two")
         self.assertEqual(self.status(job_id, client=other).status_code, 404)
         wrong_sid = self.create(self.client, self.headers)
@@ -94,9 +90,9 @@ class IngestionTests(unittest.TestCase):
         job_id = self.enqueue(b"Old source")
         work = jobs.claim(self.worker, job_id)
         self.assertIsNotNone(work)
-        self.assertEqual(self.status(job_id).json["status"], "running")
-        self.assertTrue(self.client.post(f"/api/session/{self.sid}/clear_docs", headers=self.headers).json["ok"])
-        self.assertEqual(self.status(job_id).json["status"], "cancelled")
+        self.assertEqual(self.status(job_id).json()["status"], "running")
+        self.assertTrue(self.client.post(f"/api/session/{self.sid}/clear_docs", headers=self.headers).json()["ok"])
+        self.assertEqual(self.status(job_id).json()["status"], "cancelled")
         def stale(_):
             self.fail("Superseded lease attempted publication")
         self.assertFalse(jobs.complete(self.worker, work, stale, "{}"))
@@ -129,19 +125,19 @@ class IngestionTests(unittest.TestCase):
         first = self.enqueue(b"First source")
         with patch("axiom.worker.prepare_document", side_effect=RuntimeError("synthetic failure")):
             self.assertTrue(process_once(self.worker, str(self.uploads), first))
-        self.assertEqual(self.status(first).json["status"], "queued")
+        self.assertEqual(self.status(first).json()["status"], "queued")
         with self.worker.transaction() as session:
             session.get(IngestionJob, first).available_at = utc_now() - timedelta(seconds=1)
         self.assertTrue(process_once(self.worker, str(self.uploads), first))
-        self.assertEqual(self.status(first).json["status"], "succeeded")
+        self.assertEqual(self.status(first).json()["status"], "succeeded")
         bad = self.enqueue(b"\xff\xfe\x00")
         self.assertTrue(process_once(self.worker, str(self.uploads), bad))
-        self.assertEqual(self.status(bad).json["error_code"], "invalid_text_encoding")
+        self.assertEqual(self.status(bad).json()["error_code"], "invalid_text_encoding")
         with self.worker.session() as session:
             study = session.scalar(select(StudySession).where(StudySession.sid == self.sid))
             self.assertEqual(study.raw_text, "First source")
         invalid = self.client.post(f"/api/session/{self.sid}/upload_doc", headers=self.headers,
-                                   data={"file": (io.BytesIO(b"not a PDF"), "fake.pdf")})
+                                   files={"file": ("fake.pdf", b"not a PDF")})
         self.assertEqual(invalid.status_code, 415)
 
     def test_worker_cli_in_separate_process(self):
@@ -151,7 +147,7 @@ class IngestionTests(unittest.TestCase):
         result = subprocess.run([sys.executable, "-m", "axiom.worker", "--once"], env=env,
                                 capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.status(job_id).json["status"], "succeeded")
+        self.assertEqual(self.status(job_id).json()["status"], "succeeded")
 
     def test_spool_reconciliation_retains_active_job_inputs(self):
         cancelled = self.enqueue(b"Cancelled fixture")
@@ -169,11 +165,11 @@ class IngestionTests(unittest.TestCase):
         work = jobs.claim(self.worker, pending)
         with patch("axiom.services.media_sources.transcribe_audio", return_value="Synthetic audio transcript"):
             response = self.client.post(f"/api/session/{self.sid}/upload_audio", headers=self.headers,
-                                        data={"audio": (io.BytesIO(b"synthetic-audio-fixture"), "fixture.wav"), "title": "Audio"})
-        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
-        self.assertEqual(self.status(pending).json["status"], "cancelled")
+                                        files={"audio": ("fixture.wav", b"synthetic-audio-fixture")}, data={"title": "Audio"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(self.status(pending).json()["status"], "cancelled")
         self.assertFalse(jobs.complete(self.worker, work, lambda study: self.fail("Stale document published"), "{}"))
-        self.assertEqual(self.client.get(response.json["audio_url"]).data, b"synthetic-audio-fixture")
+        self.assertEqual(self.client.get(response.json()["audio_url"]).content, b"synthetic-audio-fixture")
         with self.worker.session() as session:
             study = session.scalar(select(StudySession).where(StudySession.sid == self.sid))
             self.assertEqual((study.content_type, study.raw_text), ("audio", "Synthetic audio transcript"))
@@ -190,8 +186,8 @@ class IngestionTests(unittest.TestCase):
             with patch("axiom.services.youtube.requests.get", return_value=Mock(status_code=200, json=lambda: {"title": "Fixture"})):
                 response = self.client.post(f"/api/session/{self.sid}/add_youtube", headers=self.headers,
                                             json={"url": "https://youtu.be/dQw4w9WgXcQ"})
-        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
-        self.assertEqual(self.status(pending).json["status"], "cancelled")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(self.status(pending).json()["status"], "cancelled")
         with self.worker.session() as session:
             study = session.scalar(select(StudySession).where(StudySession.sid == self.sid))
             self.assertEqual((study.content_type, study.raw_text, study.video_title), ("youtube", "Synthetic transcript", "Fixture"))
@@ -199,6 +195,6 @@ class IngestionTests(unittest.TestCase):
     def test_delete_prevents_job_publication(self):
         job_id = self.enqueue(b"Fixture")
         work = jobs.claim(self.worker, job_id)
-        self.assertTrue(self.client.delete(f"/api/session/{self.sid}/delete", headers=self.headers).json["ok"])
+        self.assertTrue(self.client.delete(f"/api/session/{self.sid}/delete", headers=self.headers).json()["ok"])
         self.assertFalse(jobs.complete(self.worker, work, lambda study: self.fail("Deleted source published"), "{}"))
         self.assertEqual(self.status(job_id).status_code, 404)

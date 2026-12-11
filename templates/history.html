@@ -1,15 +1,15 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta name="csrf-token" content="{{ csrf_token() }}"/>
-  <script src="{{ url_for('static', filename='js/api.js') }}"></script>
+  <meta name="csrf-token" content="{{ csrf_token }}"/>
+  <script src="{{ asset_url('js/api.js') }}"></script>
   <meta charset="UTF-8"/>
   <meta name="viewport" content="width=device-width,initial-scale=1.0"/>
   <title>History — Axiom</title>
   <link rel="preconnect" href="https://fonts.googleapis.com"/>
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
   <link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700;800&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet"/>
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/history.css') }}"/>
+  <link rel="stylesheet" href="{{ asset_url('css/history.css') }}"/>
 </head>
 <body>
 
@@ -228,6 +228,6 @@
   const YT_COUNT = {{ yt_count }};
   const OTHER    = {{ pdf_count + topic_count + audio_count }};
 </script>
-<script src="{{ url_for('static', filename='js/history.js') }}"></script>
+<script src="{{ asset_url('js/history.js') }}"></script>
 </body>
 </html>

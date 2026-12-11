@@ -1,15 +1,15 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta name="csrf-token" content="{{ csrf_token() }}"/>
-  <script src="{{ url_for('static', filename='js/api.js') }}"></script>
+  <meta name="csrf-token" content="{{ csrf_token }}"/>
+  <script src="{{ asset_url('js/api.js') }}"></script>
   <meta charset="UTF-8"/>
   <meta name="viewport" content="width=device-width,initial-scale=1.0"/>
   <title>Profile — Axiom</title>
   <link rel="preconnect" href="https://fonts.googleapis.com"/>
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
   <link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700;800&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet"/>
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/profile.css') }}"/>
+  <link rel="stylesheet" href="{{ asset_url('css/profile.css') }}"/>
 </head>
 <body>
 
@@ -21,7 +21,7 @@
   <div class="sidebar-user">
     <div class="sidebar-avatar" id="sidebar-avatar-el">
       {% if user.avatar_url %}
-      <img src="{{ url_for('static', filename=user.avatar_url) }}" alt="Profile photo" style="width:100%;height:100%;object-fit:cover;border-radius:inherit;" />
+      <img src="{{ asset_url(user.avatar_url) }}" alt="Profile photo" style="width:100%;height:100%;object-fit:cover;border-radius:inherit;" />
       {% else %}
       <img src="https://api.dicebear.com/9.x/adventurer-neutral/svg?seed={{ user.avatar_seed or user.uid }}" alt="Avatar" style="width:100%;height:100%;object-fit:cover;border-radius:inherit;" />
       {% endif %}
@@ -72,7 +72,7 @@
     <div class="profile-banner" id="profile-banner">
       <div class="pb-avatar" id="pb-avatar-el">
         {% if user.avatar_url %}
-        <img src="{{ url_for('static', filename=user.avatar_url) }}" alt="Profile photo" style="width:100%;height:100%;object-fit:cover;border-radius:inherit;" />
+        <img src="{{ asset_url(user.avatar_url) }}" alt="Profile photo" style="width:100%;height:100%;object-fit:cover;border-radius:inherit;" />
         {% else %}
         <img src="https://api.dicebear.com/9.x/adventurer-neutral/svg?seed={{ user.avatar_seed or user.uid }}" alt="Avatar" style="width:100%;height:100%;object-fit:cover;border-radius:inherit;" />
         {% endif %}
@@ -119,7 +119,7 @@
                onclick="document.getElementById('avatar-file-input').click()"
                title="Click to change photo">
             {% if user.avatar_url %}
-            <img src="{{ url_for('static', filename=user.avatar_url) }}" alt="Preview"
+            <img src="{{ asset_url(user.avatar_url) }}" alt="Preview"
                  style="width:100%;height:100%;object-fit:cover;border-radius:inherit;" />
             {% else %}
             <img src="https://api.dicebear.com/9.x/adventurer-neutral/svg?seed={{ user.avatar_seed or user.uid }}" alt="Avatar"
@@ -197,6 +197,6 @@
 <script src="https://cdn.jsdelivr.net/npm/lucide@latest/dist/umd/lucide.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/CustomEase.min.js"></script>
-<script src="{{ url_for('static', filename='js/profile.js') }}"></script>
+<script src="{{ asset_url('js/profile.js') }}"></script>
 </body>
 </html>

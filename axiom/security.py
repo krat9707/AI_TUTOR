@@ -1,16 +1,19 @@
 """Shared HTTP security controls; independent of study/provider logic."""
 
+import hashlib
 import hmac
 import secrets
-from datetime import timedelta
 from urllib.parse import urlsplit
 
-from flask import jsonify, request, session
+from itsdangerous import BadData, URLSafeTimedSerializer
+from starlette.datastructures import Headers, MutableHeaders
+from starlette.responses import JSONResponse
+from werkzeug.sansio.utils import get_host
 
 _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 
-def csrf_token() -> str:
+def csrf_token(session) -> str:
     token = session.get("csrf_token")
     if not isinstance(token, str) or not token:
         token = secrets.token_urlsafe(32)
@@ -41,43 +44,83 @@ def security_headers(production: bool, *, private: bool = True) -> dict[str, str
     return headers
 
 
-def configure_security(app):
-    production = app.config["AXIOM_ENV"] == "production"
-    if app.config["AXIOM_ENV"] not in {"development", "test", "production"}:
+def validate_security(config):
+    production = config["AXIOM_ENV"] == "production"
+    if config["AXIOM_ENV"] not in {"development", "test", "production"}:
         raise RuntimeError("AXIOM_ENV must be development, test, or production")
     if production:
-        key = app.config.get("SECRET_KEY")
+        key = config.get("SECRET_KEY")
         if not isinstance(key, str) or len(key.encode()) < 32:
             raise RuntimeError("Production requires a stable SECRET_KEY of at least 32 bytes")
-        if not app.config.get("AXIOM_TRUSTED_HOSTS"):
+        if not config.get("AXIOM_TRUSTED_HOSTS"):
             raise RuntimeError("Production requires AXIOM_TRUSTED_HOSTS")
-        if app.config.get("GOOGLE_CLIENT_ID"):
-            redirect = urlsplit(app.config.get("GOOGLE_REDIRECT_URI", ""))
-            if (redirect.scheme != "https" or redirect.netloc.lower() not in app.config["AXIOM_TRUSTED_HOSTS"]
+        if config.get("GOOGLE_CLIENT_ID"):
+            redirect = urlsplit(config.get("GOOGLE_REDIRECT_URI", ""))
+            if (redirect.scheme != "https" or redirect.netloc.lower() not in config["AXIOM_TRUSTED_HOSTS"]
                     or redirect.path != "/auth/google/callback" or redirect.query or redirect.fragment):
                 raise RuntimeError("Production Google OAuth requires a trusted HTTPS callback URI")
-    app.config.update(
-        SESSION_COOKIE_HTTPONLY=True,
-        SESSION_COOKIE_SECURE=production,
-        SESSION_COOKIE_SAMESITE="Lax",
-        PERMANENT_SESSION_LIFETIME=timedelta(hours=12),
-        SESSION_REFRESH_EACH_REQUEST=False,
-    )
-    app.jinja_env.globals["csrf_token"] = csrf_token
 
-    @app.before_request
-    def verify_http_boundary():
-        hosts = app.config.get("AXIOM_TRUSTED_HOSTS", ())
-        if hosts and request.host.lower() not in hosts:
-            return jsonify(error="Untrusted host"), 400
-        if request.endpoint is None:
-            return None
-        error = csrf_rejection(request.method, request.headers, session)
-        if error:
-            return jsonify(error=error), 403
-        return None
+class LoginState(dict):
+    def __init__(self, stored):
+        super().__init__(stored)
+        self.original = stored
 
-    @app.after_request
-    def apply_security_headers(response):
-        response.headers.update(security_headers(production, private=request.endpoint != "static"))
+
+class SessionCookies:
+    name = "session"
+    lifetime = 12 * 60 * 60
+
+    def __init__(self, secret_key, *, secure):
+        self.secure = secure
+        # Keep existing signed sessions valid across the web runtime cutover.
+        self.serializer = URLSafeTimedSerializer(
+            secret_key, salt="cookie-session",
+            signer_kwargs={"key_derivation": "hmac", "digest_method": hashlib.sha1},
+        )
+
+    def open(self, value):
+        if value:
+            try:
+                payload = self.serializer.loads(value, max_age=self.lifetime)
+                if isinstance(payload, dict):
+                    return LoginState(payload)
+            except BadData:
+                pass
+        return LoginState({})
+
+    def save(self, state, response):
+        response.headers.add_vary_header("Cookie")
+        if state == state.original:
+            return response
+        attributes = {"secure": self.secure, "httponly": True, "samesite": "lax"}
+        if state:
+            response.set_cookie(self.name, self.serializer.dumps(dict(state)),
+                                max_age=self.lifetime if state.get("_permanent") else None, **attributes)
+        else:
+            response.delete_cookie(self.name, **attributes)
         return response
+
+
+class HTTPBoundary:
+    def __init__(self, app, *, hosts, production):
+        self.app = app
+        self.hosts = hosts
+        self.production = production
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        hosts = Headers(scope=scope).getlist("host")
+        host = get_host(scope["scheme"], ",".join(hosts) if hosts else None, scope.get("server"))
+        if self.hosts and host.lower() not in self.hosts:
+            return await JSONResponse({"error": "Untrusted host"}, status_code=400,
+                                      headers=security_headers(self.production))(scope, receive, send)
+
+        async def secured(message):
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                private = not scope["path"].startswith("/static/") or message["status"] >= 400
+                headers.update(security_headers(self.production, private=private))
+            await send(message)
+
+        return await self.app(scope, receive, secured)

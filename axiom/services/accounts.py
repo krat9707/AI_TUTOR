@@ -1,4 +1,4 @@
-"""Account and preference operations without Flask request globals."""
+"""Account and preference operations."""
 import uuid
 from pathlib import Path
 
@@ -84,7 +84,7 @@ def select_model(db: Session, user: User, model_id: str) -> dict:
 
 def sign_in(login_state, user_id):
     login_state.clear()
-    login_state.permanent = True
+    login_state["_permanent"] = True
     login_state["user_id"] = user_id
 
 

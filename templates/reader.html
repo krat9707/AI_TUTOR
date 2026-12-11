@@ -2,14 +2,14 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta name="csrf-token" content="{{ csrf_token() }}"/>
-  <script src="{{ url_for('static', filename='js/api.js') }}"></script>
+  <meta name="csrf-token" content="{{ csrf_token }}"/>
+  <script src="{{ asset_url('js/api.js') }}"></script>
   <meta charset="UTF-8"/>
   <meta name="viewport" content="width=device-width,initial-scale=1.0"/>
   <title>{{ session.topic or ('Audio Lecture' if is_audio else 'Text Space') }} — Axiom</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/reader.css') }}"/>
-  {% if is_audio %}<link rel="stylesheet" href="{{ url_for('static', filename='css/audio_player.css') }}"/>{% endif %}
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/markdown.css') }}"/>
+  <link rel="stylesheet" href="{{ asset_url('css/reader.css') }}"/>
+  {% if is_audio %}<link rel="stylesheet" href="{{ asset_url('css/audio_player.css') }}"/>{% endif %}
+  <link rel="stylesheet" href="{{ asset_url('css/markdown.css') }}"/>
   <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/CustomEase.min.js"></script>
@@ -302,8 +302,8 @@
 </div>
 
 <div class="toast" id="toast"></div>
-<script src="{{ url_for('static', filename='js/reader.js', v=3) }}"></script>
-{% if is_audio %}<script src="{{ url_for('static', filename='js/audio_player.js') }}"></script>{% else %}<script src="{{ url_for('static', filename='js/read_aloud.js') }}"></script>{% endif %}
-  <script src="{{ url_for('static', filename='js/ingestion_status.js') }}"></script>
+<script src="{{ asset_url('js/reader.js', v=3) }}"></script>
+{% if is_audio %}<script src="{{ asset_url('js/audio_player.js') }}"></script>{% else %}<script src="{{ asset_url('js/read_aloud.js') }}"></script>{% endif %}
+  <script src="{{ asset_url('js/ingestion_status.js') }}"></script>
 </body>
 </html>

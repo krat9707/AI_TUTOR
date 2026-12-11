@@ -1,9 +1,8 @@
-"""Native ASGI routes with a Flask compatibility mount for the remaining routes."""
+"""Axiom ASGI web application."""
 
 from contextlib import aclosing, asynccontextmanager
-from io import RawIOBase
+import json
 
-from a2wsgi import WSGIMiddleware
 from anyio import CapacityLimiter, to_thread
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
@@ -12,47 +11,17 @@ from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 from werkzeug.exceptions import BadRequest, HTTPException, RequestEntityTooLarge, UnsupportedMediaType
 from werkzeug.http import parse_options_header
-from werkzeug.sansio.utils import get_host
+from starlette.staticfiles import StaticFiles
 
-from . import create_app
+from .config import ROOT, open_database, settings
 from .ai.providers import available_models, get_doc_models
 from .health import database_ready
 from .schemas import LoginRequest, ModelRequest, NotesRequest, ProfileRequest, RegisterRequest, SessionCreateRequest, validate_payload
-from .security import csrf_rejection, security_headers
+from .pages import register_pages
+from .security import HTTPBoundary, SessionCookies, csrf_rejection
 from .services import accounts, documents, google_login as google, jobs, media_sources, sessions, youtube
 from .services.errors import ServiceError
 from .tutor_routes import TUTOR_ROUTES
-
-
-class _StreamingInput(RawIOBase):
-    """Check for overflow without buffering an entire lengthless request."""
-
-    def __init__(self, stream, limit):
-        super().__init__()
-        self.stream = stream
-        self.remaining = limit
-
-    def readable(self):
-        return True
-
-    def readinto(self, buffer):
-        if not buffer:
-            return 0
-        size = min(len(buffer), self.remaining)
-        # Confirm EOF at the limit instead of handing Flask a truncated body.
-        read_size = size
-        if size == self.remaining:
-            read_size += 1
-        data = self.stream.read(read_size)
-        if len(data) > size:
-            raise RequestEntityTooLarge()
-        buffer[:len(data)] = data
-        self.remaining -= len(data)
-        return len(data)
-
-
-def create_asgi_app(config=None):
-    return asgi_from_flask(create_app(config))
 
 
 async def _limited_body(request: Request, limit):
@@ -101,92 +70,46 @@ def _uploaded_file(form, field):
     return value if isinstance(value, UploadFile) else None
 
 
-def asgi_from_flask(flask_app):
-    database = flask_app.extensions["axiom_database"]
-    hosts = flask_app.config["AXIOM_TRUSTED_HOSTS"]
-    production = flask_app.config["AXIOM_ENV"] == "production"
-    headers = security_headers(production)
-    max_body_size = flask_app.config["MAX_CONTENT_LENGTH"]
-    uploads = flask_app.config["UPLOAD_FOLDER"]
-    avatars = flask_app.config["AVATAR_FOLDER"]
-    tutor_limiter = CapacityLimiter(flask_app.config["AXIOM_TUTOR_CONCURRENCY"])
+def create_asgi_app(config=None):
+    config = settings(config)
+    production = config["AXIOM_ENV"] == "production"
+    max_body_size = config["MAX_CONTENT_LENGTH"]
+    uploads = config["UPLOAD_FOLDER"]
+    avatars = config["AVATAR_FOLDER"]
+    tutor_limiter = CapacityLimiter(config["AXIOM_TUTOR_CONCURRENCY"])
     media_limiter = CapacityLimiter(4)
-
-    def wsgi_app(environ, start_response):
-        if not environ.get("CONTENT_LENGTH"):
-            # ASGI signals the end of the stream even when Content-Length is absent.
-            environ["wsgi.input_terminated"] = True
-            if max_body_size is not None:
-                environ["wsgi.input"] = _StreamingInput(environ["wsgi.input"], max_body_size)
-        return flask_app.wsgi_app(environ, start_response)
-
-    bridge = WSGIMiddleware(wsgi_app)
+    cookies = SessionCookies(config["SECRET_KEY"], secure=production)
+    database = open_database(config)
 
     @asynccontextmanager
     async def lifespan(_app):
         try:
             yield
         finally:
-            await run_in_threadpool(bridge.executor.shutdown)
             await run_in_threadpool(database.close)
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None,
                   redirect_slashes=False, lifespan=lifespan)
-
-    def host_is_allowed(request: Request):
-        host_fields = request.headers.getlist("host")
-        host_header = ",".join(host_fields) if host_fields else None
-        host = get_host(request.scope["scheme"], host_header, request.scope.get("server"))
-        return not hosts or host.lower() in hosts
-
-    def probe(request: Request, *, check_database=False):
-        if not host_is_allowed(request):
-            return JSONResponse({"error": "Untrusted host"}, status_code=400, headers=headers)
-        if not check_database:
-            return JSONResponse({"status": "ok"}, headers=headers)
-        if database_ready(database.engine):
-            return JSONResponse({"status": "ready"}, headers=headers)
-        return JSONResponse({"status": "unavailable"}, status_code=503, headers=headers)
+    app.state.database = database
+    app.state.config = config
+    app.state.cookies = cookies
+    app.add_middleware(HTTPBoundary, hosts=config["AXIOM_TRUSTED_HOSTS"], production=production)
 
     @app.api_route("/health/live", methods=["GET", "HEAD"])
-    def live(request: Request):
-        return probe(request)
+    def live():
+        return JSONResponse({"status": "ok"})
 
     @app.api_route("/health/ready", methods=["GET", "HEAD"])
-    def ready(request: Request):
-        return probe(request, check_database=True)
+    def ready():
+        if database_ready(database.engine):
+            return JSONResponse({"status": "ready"})
+        return JSONResponse({"status": "unavailable"}, status_code=503)
 
-    def session_wire_response(wire, status_code, login_state):
-        wire.headers.update(headers)
-        if login_state is not None and not flask_app.session_interface.is_null_session(login_state):
-            flask_app.session_interface.save_session(flask_app, login_state, wire)
-        response = Response(wire.get_data(), status_code=status_code)
-        response.raw_headers = [(name.lower().encode("latin-1"), value.encode("latin-1"))
-                                for name, value in wire.headers]
-        return response
-
-    def session_response(payload, status_code, login_state=None):
-        # Preserve the Flask JSON and signed-cookie response while routes migrate.
-        return session_wire_response(flask_app.json.response(payload), status_code, login_state)
-
-    def secure_native_response(response, login_state):
-        response.headers.update(headers)
-        if not flask_app.session_interface.is_null_session(login_state):
-            wire = flask_app.response_class()
-            flask_app.session_interface.save_session(flask_app, login_state, wire)
-            for key in ("Vary", "Set-Cookie"):
-                for value in wire.headers.getlist(key):
-                    response.headers.append(key, value)
-        return response
+    def session_response(payload, status_code, login_state):
+        return cookies.save(login_state, JSONResponse(payload, status_code=status_code))
 
     def login_boundary(request):
-        if not host_is_allowed(request):
-            return None, session_response({"error": "Untrusted host"}, 400)
-        cookie_header = "; ".join(request.headers.getlist("cookie"))
-        cookie_request = flask_app.request_class({"HTTP_COOKIE": cookie_header})
-        login_state = flask_app.session_interface.open_session(flask_app, cookie_request)
-        if login_state is None:
-            login_state = flask_app.session_interface.make_null_session(flask_app)
+        login_state = cookies.open(request.cookies.get(cookies.name))
         error = csrf_rejection(request.method, request.headers, login_state)
         if error:
             return None, session_response({"error": error}, 403, login_state)
@@ -210,7 +133,7 @@ def asgi_from_flask(flask_app):
                 return await to_thread.run_sync(run_operation, operation, login_state, account_required, *args, body,
                                                 limiter=limiter)
         except HTTPException as error:
-            return session_wire_response(error.get_response(), error.code, login_state)
+            return session_response({"ok": False, "error": error.description}, error.code, login_state)
 
     def check_upload_owner(login_state, sid):
         # Verify ownership before parsing large uploads and again when submitting the job.
@@ -234,13 +157,12 @@ def asgi_from_flask(flask_app):
             except ServiceError as error:
                 return session_response(error.payload(), error.status, login_state)
         if isinstance(payload, documents.UploadResult):
-            wire = flask_app.json.response(payload.payload)
-            wire.headers.update(payload.headers)
-            return session_wire_response(wire, payload.status, login_state)
+            return cookies.save(login_state, JSONResponse(payload.payload, status_code=payload.status,
+                                                          headers=payload.headers))
         if isinstance(payload, media_sources.StoredMedia):
             response = FileResponse(payload.path, media_type=payload.content_type, filename=payload.path.name,
                                     content_disposition_type="inline")
-            return secure_native_response(response, login_state)
+            return cookies.save(login_state, response)
         return session_response(payload, 200, login_state)
 
     @app.api_route("/api/session/{sid}/data", methods=["GET", "HEAD"])
@@ -254,7 +176,7 @@ def asgi_from_flask(flask_app):
     def read_json(body, *, silent=True):
         if body is not None:
             try:
-                return flask_app.json.loads(body)
+                return json.loads(body)
             except ValueError:
                 if not silent:
                     raise BadRequest() from None
@@ -356,19 +278,19 @@ def asgi_from_flask(flask_app):
         login_state, rejection = login_boundary(request)
         if rejection is not None:
             return rejection
-        settings = google.GoogleSettings.from_config(flask_app.config, str(request.base_url))
+        settings = google.GoogleSettings.from_config(config, str(request.base_url))
         if not settings.configured:
             response = Response("Google OAuth is not configured.", status_code=500, media_type="text/plain")
         else:
             response = RedirectResponse(google.authorization_url(settings, login_state), status_code=302)
-        return secure_native_response(response, login_state)
+        return cookies.save(login_state, response)
 
     @app.api_route("/auth/google/callback", methods=["GET", "HEAD"])
     async def google_callback(request: Request):
         login_state, rejection = login_boundary(request)
         if rejection is not None:
             return rejection
-        settings = google.GoogleSettings.from_config(flask_app.config, str(request.base_url))
+        settings = google.GoogleSettings.from_config(config, str(request.base_url))
         callback = google.consume_callback(login_state, request.query_params)
         identity = await run_in_threadpool(google.fetch_identity, settings, *callback) if callback else None
 
@@ -380,7 +302,7 @@ def asgi_from_flask(flask_app):
         if user_id is not None:
             accounts.sign_in(login_state, user_id)
         target = "/dashboard" if user_id is not None else "/login"
-        return secure_native_response(RedirectResponse(target, status_code=302), login_state)
+        return cookies.save(login_state, RedirectResponse(target, status_code=302))
 
     @app.post("/api/auth/update_profile")
     async def update_profile(request: Request):
@@ -486,5 +408,6 @@ def asgi_from_flask(flask_app):
         methods = ["GET", "HEAD"] if route.method == "GET" else [route.method]
         app.add_api_route(route.path, tutor_view(route), methods=methods, name=route.endpoint)
 
-    app.mount("/", bridge)
+    register_pages(app, database, cookies)
+    app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
     return app

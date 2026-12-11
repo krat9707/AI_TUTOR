@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local ASGI launcher. Install the ASGI extra and apply migrations first."""
+"""Local ASGI launcher. Install dependencies and apply migrations first."""
 import os
 
 from dotenv import load_dotenv

@@ -1,9 +1,8 @@
-"""Native ASGI probes and Flask HTTP compatibility."""
+"""ASGI HTTP, authentication, and cross-account regression tests."""
 
 import json
 import re
 import unittest
-from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
@@ -19,24 +18,18 @@ from axiom.services import jobs
 from axiom.worker import process_once
 
 
-@unittest.skipUnless(find_spec("fastapi") and find_spec("a2wsgi"), "ASGI extra is optional")
 class ASGITests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        from axiom.asgi import asgi_from_flask
-
         directory = Path(self.enterContext(TemporaryDirectory()))
         self.config = {
             "TESTING": True, "AXIOM_ENV": "production", "SECRET_KEY": "fixture-only-" * 3,
             "AXIOM_TRUSTED_HOSTS": ("axiom.example.test",), "MAX_CONTENT_LENGTH": 512,
-            "SQLALCHEMY_DATABASE_URI": f"sqlite:///{directory / 'fixture.db'}",
+            "DATABASE_URL": f"sqlite:///{directory / 'fixture.db'}",
             "UPLOAD_FOLDER": str(directory / "uploads"),
             "AVATAR_FOLDER": str(directory / "avatars"),
         }
-        flask_app = create_app(self.config)
-        self.flask_app = flask_app
-        self.flask = flask_app.test_client()
-        self.database = flask_app.extensions["axiom_database"]
-        app = self.asgi = asgi_from_flask(flask_app)
+        app = self.asgi = create_app(self.config)
+        self.database = app.state.database
         await self.enterAsyncContext(app.router.lifespan_context(app))
         self.base_url = "https://axiom.example.test"
         self.client = await self.enterAsyncContext(httpx.AsyncClient(
@@ -44,40 +37,31 @@ class ASGITests(unittest.IsolatedAsyncioTestCase):
         ))
 
     def credentials(self, account):
-        serializer = self.flask_app.session_interface.get_signing_serializer(self.flask_app)
+        serializer = self.asgi.state.cookies.serializer
         token = "fixture-csrf-token"
         signed = serializer.dumps({"user_id": account.id, "csrf_token": token})
         return {"Cookie": f"session={signed}", "X-CSRF-Token": token}
 
-    def test_all_api_and_oauth_routes_are_native(self):
-        def methods(path, allowed):
-            path = re.sub(r"<(?:[^:<>]+:)?([^<>]+)>", r"{\1}", path)
-            return {(path, method) for method in allowed - {"HEAD", "OPTIONS"}}
-
-        flask_api = set()
-        for route in self.flask_app.url_map.iter_rules():
-            if route.rule.startswith(("/api/", "/auth/")):
-                flask_api.update(methods(route.rule, route.methods))
-        native = set()
-        for route in self.asgi.routes:
-            if getattr(route, "methods", None):
-                native.update(methods(route.path, route.methods))
-        self.assertEqual(flask_api - native, set())
-
-    async def test_health_checks_match_flask_and_reject_untrusted_hosts(self):
-        headers = ("cache-control", "x-content-type-options", "x-frame-options",
-                   "referrer-policy", "strict-transport-security")
-        for path in ("/health/live", "/health/ready"):
+    async def test_health_checks_and_trusted_hosts(self):
+        for path, expected in (("/health/live", "ok"), ("/health/ready", "ready")):
             for host in ("axiom.example.test:443", "untrusted.example.test", ""):
-                expected = self.flask.get(path, base_url=self.base_url, headers={"Host": host})
                 actual = await self.client.get(path, headers={"Host": host})
-                self.assertEqual((actual.status_code, actual.json()), (expected.status_code, expected.json))
-                for name in headers:
-                    self.assertEqual(actual.headers[name], expected.headers[name])
+                if host == "axiom.example.test:443":
+                    self.assertEqual((actual.status_code, actual.json()), (200, {"status": expected}))
+                else:
+                    self.assertEqual((actual.status_code, actual.json()), (400, {"error": "Untrusted host"}))
+                self.assertEqual(actual.headers["cache-control"], "private, no-store")
+                self.assertEqual(actual.headers["x-content-type-options"], "nosniff")
+                self.assertIn("max-age", actual.headers["strict-transport-security"])
             head = await self.client.head(path)
             self.assertEqual((head.status_code, head.content), (200, b""))
-            options = await self.client.options(path)
-            self.assertEqual(set(options.headers["allow"].split(", ")), {"GET", "HEAD", "OPTIONS"})
+
+        asset = await self.client.get("/static/js/api.js")
+        self.assertEqual(asset.status_code, 200)
+        self.assertEqual(asset.headers["x-content-type-options"], "nosniff")
+        bad_host = {"Host": "untrusted.example.test"}
+        self.assertEqual((await self.client.get("/static/js/api.js", headers=bad_host)).status_code, 400)
+        self.assertEqual((await self.client.get("/login", headers=bad_host)).status_code, 400)
 
         with self.database.engine.begin() as connection:
             connection.execute(text("UPDATE axiom_schema_version SET version = 0"))
@@ -85,7 +69,7 @@ class ASGITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((response.status_code, response.json()), (503, {"status": "unavailable"}))
         self.assertEqual((await self.client.get("/health/live")).status_code, 200)
 
-    async def test_native_registration_accepts_csrf_from_bridged_page_and_limits_body(self):
+    async def test_registration_accepts_csrf_from_page_and_limits_body(self):
         registration = {"username": "fixture", "email": "fixture@example.test", "password": "fixture-password"}
         anonymous = await self.client.post("/api/auth/register", json=registration)
         self.assertEqual(anonymous.status_code, 403)
@@ -102,73 +86,65 @@ class ASGITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(large.status_code, 413)
         accepted = await self.client.post("/api/auth/register", content=stream(body.ljust(512)), headers=headers)
         self.assertEqual(accepted.status_code, 200)
-        for attribute in ("Secure", "HttpOnly", "SameSite=Lax"):
+        for attribute in ("Secure", "HttpOnly", "SameSite=lax"):
             self.assertIn(attribute, accepted.headers["set-cookie"])
         self.assertIn("Study History", (await self.client.get("/history")).text)
 
     async def test_account_routes_preserve_cookie_and_saved_preferences(self):
-        def bridged(**kwargs):
-            self.fail("ASGI account request reached a Flask view")
 
-        names = ("api_register", "api_login", "api_logout", "api_update_profile", "api_upload_avatar",
-                 "api_supadata_key", "api_user_stats", "api_doc_models", "api_set_model", "api_list_models")
-        with patch.dict(self.flask_app.view_functions, dict.fromkeys(names, bridged)):
-            async def csrf(path):
-                page = await self.client.get(path)
-                token = re.search(r'<meta name="csrf-token" content="([^"]+)"', page.text).group(1)
-                return {"X-CSRF-Token": token}
+        async def csrf(path):
+            page = await self.client.get(path)
+            token = re.search(r'<meta name="csrf-token" content="([^"]+)"', page.text).group(1)
+            return {"X-CSRF-Token": token}
 
-            registration = {"username": "learner", "email": "learner@example.test", "password": "fixture-password"}
-            response = await self.client.post("/api/auth/register", json=registration, headers=await csrf("/register"))
-            self.assertEqual(response.json(), {"ok": True, "redirect": "/dashboard"})
-            headers = await csrf("/dashboard")
-            self.assertEqual((await self.client.get("/api/user/stats")).json(), {
-                "recent": [], "total_interactions": 0, "total_sessions": 0,
-            })
-            created = await self.client.post("/api/session/create", json={"topic": "Geometry"}, headers=headers)
-            self.assertEqual(created.status_code, 200)
-            self.assertEqual((await self.client.get("/api/user/stats")).json()["total_sessions"], 1)
-            updated = await self.client.post("/api/auth/update_profile", json={"full_name": "Fixture Learner"},
-                                             headers=headers)
-            self.assertEqual(updated.status_code, 200)
-            model = await self.client.post("/api/user/model", json={"model_id": "openrouter_free"}, headers=headers)
-            self.assertTrue(model.json().get("ok"), model.text)
-            self.assertTrue((await self.client.get("/api/user/models")).json()["models"])
-            key = await self.client.post("/api/user/supadata_key", json={"key": " fixture-only "}, headers=headers)
-            self.assertEqual(key.json(), {"ok": True})
+        registration = {"username": "learner", "email": "learner@example.test", "password": "fixture-password"}
+        response = await self.client.post("/api/auth/register", json=registration, headers=await csrf("/register"))
+        self.assertEqual(response.json(), {"ok": True, "redirect": "/dashboard"})
+        headers = await csrf("/dashboard")
+        self.assertEqual((await self.client.get("/api/user/stats")).json(), {
+            "recent": [], "total_interactions": 0, "total_sessions": 0,
+        })
+        created = await self.client.post("/api/session/create", json={"topic": "Geometry"}, headers=headers)
+        self.assertEqual(created.status_code, 200)
+        self.assertEqual((await self.client.get("/api/user/stats")).json()["total_sessions"], 1)
+        updated = await self.client.post("/api/auth/update_profile", json={"full_name": "Fixture Learner"},
+                                         headers=headers)
+        self.assertEqual(updated.status_code, 200)
+        model = await self.client.post("/api/user/model", json={"model_id": "openrouter_free"}, headers=headers)
+        self.assertTrue(model.json().get("ok"), model.text)
+        self.assertTrue((await self.client.get("/api/user/models")).json()["models"])
+        key = await self.client.post("/api/user/supadata_key", json={"key": " fixture-only "}, headers=headers)
+        self.assertEqual(key.json(), {"ok": True})
 
-            bad_avatar = await self.client.post("/api/auth/upload_avatar", headers=headers,
-                                                files={"avatar": ("avatar.png", b"not an image", "image/png")})
-            self.assertEqual(bad_avatar.status_code, 415)
-            image = b"\x89PNG\r\n\x1a\n" + b"synthetic avatar"
-            avatar = await self.client.post("/api/auth/upload_avatar", headers=headers,
-                                            files={"avatar": ("avatar.png", image, "image/png")})
-            self.assertTrue(avatar.json().get("ok"), avatar.text)
-            stored = Path(self.config["AVATAR_FOLDER"]) / Path(avatar.json()["avatar_url"]).name
-            self.assertEqual(stored.read_bytes(), image)
-            with self.database.session() as db:
-                learner = db.query(User).one()
-                self.assertEqual((learner.full_name, learner.supadata_key, learner.avatar_url),
-                                 ("Fixture Learner", "fixture-only", avatar.json()["avatar_url"]))
-                self.assertEqual(db.query(StudySession).one().provider, "openrouter")
+        bad_avatar = await self.client.post("/api/auth/upload_avatar", headers=headers,
+                                            files={"avatar": ("avatar.png", b"not an image", "image/png")})
+        self.assertEqual(bad_avatar.status_code, 415)
+        image = b"\x89PNG\r\n\x1a\n" + b"synthetic avatar"
+        avatar = await self.client.post("/api/auth/upload_avatar", headers=headers,
+                                        files={"avatar": ("avatar.png", image, "image/png")})
+        self.assertTrue(avatar.json().get("ok"), avatar.text)
+        stored = Path(self.config["AVATAR_FOLDER"]) / Path(avatar.json()["avatar_url"]).name
+        self.assertEqual(stored.read_bytes(), image)
+        with self.database.session() as db:
+            learner = db.query(User).one()
+            self.assertEqual((learner.full_name, learner.supadata_key, learner.avatar_url),
+                             ("Fixture Learner", "fixture-only", avatar.json()["avatar_url"]))
+            self.assertEqual(db.query(StudySession).one().provider, "openrouter")
 
-            self.assertEqual((await self.client.post("/api/auth/logout", headers=headers)).status_code, 200)
-            self.assertEqual((await self.client.get("/api/user/stats")).status_code, 401)
-            self.assertEqual((await self.client.get("/api/doc-models")).status_code, 200)
-            signed_in = await self.client.post("/api/auth/login", headers=await csrf("/login"),
-                                               json={"identifier": "learner", "password": registration["password"]})
-            self.assertEqual(signed_in.json(), {"ok": True, "redirect": "/dashboard"})
-            self.assertEqual((await self.client.get("/api/user/stats")).status_code, 200)
+        self.assertEqual((await self.client.post("/api/auth/logout", headers=headers)).status_code, 200)
+        self.assertEqual((await self.client.get("/api/user/stats")).status_code, 401)
+        self.assertEqual((await self.client.get("/api/doc-models")).status_code, 200)
+        signed_in = await self.client.post("/api/auth/login", headers=await csrf("/login"),
+                                           json={"identifier": "learner", "password": registration["password"]})
+        self.assertEqual(signed_in.json(), {"ok": True, "redirect": "/dashboard"})
+        self.assertEqual((await self.client.get("/api/user/stats")).status_code, 200)
 
     async def test_native_google_sign_in_consumes_state_and_persists_identity(self):
-        self.flask_app.config.update(GOOGLE_CLIENT_ID="fixture-client", GOOGLE_CLIENT_SECRET="fixture-secret")
-        self.flask_app.config["GOOGLE_REDIRECT_URI"] = f"{self.base_url}/auth/google/callback"
+        self.asgi.state.config.update(GOOGLE_CLIENT_ID="fixture-client", GOOGLE_CLIENT_SECRET="fixture-secret")
+        self.asgi.state.config["GOOGLE_REDIRECT_URI"] = f"{self.base_url}/auth/google/callback"
 
-        def bridged(**kwargs):
-            self.fail("ASGI Google request reached a Flask view")
 
         with (
-            patch.dict(self.flask_app.view_functions, dict.fromkeys(("google_login", "google_callback"), bridged)),
             patch("axiom.services.google_login.requests.post", return_value=Mock(
                 status_code=200, json=lambda: {"access_token": "fixture-token"},
             )) as exchange,
@@ -213,13 +189,8 @@ class ASGITests(unittest.IsolatedAsyncioTestCase):
         headers = self.credentials(owner)
         other_headers = self.credentials(intruder)
 
-        def bridged(**kwargs):
-            self.fail("ASGI media request reached a Flask view")
 
         with (
-            patch.dict(self.flask_app.view_functions, dict.fromkeys(
-                ("api_upload_audio", "serve_audio", "serve_pdf", "api_ocr_figures"), bridged,
-            )),
             patch("axiom.services.media_sources.transcribe_audio", return_value="A saved transcript") as transcribe,
         ):
             files = {"audio": ("recording.wav", audio_source, "audio/wav")}
@@ -258,13 +229,8 @@ class ASGITests(unittest.IsolatedAsyncioTestCase):
         path = f"/api/session/{study.sid}"
         body = {"url": "https://youtu.be/dQw4w9WgXcQ"}
 
-        def bridged(**kwargs):
-            self.fail("ASGI YouTube request reached a Flask view")
 
         with (
-            patch.dict(self.flask_app.view_functions, dict.fromkeys(
-                ("api_add_youtube", "api_transcript", "api_yt_chapters"), bridged,
-            )),
             patch("axiom.services.youtube._fetch_yt_transcript") as provider,
             patch("axiom.services.youtube._fetch_title", return_value="Recorded lecture"),
             patch.object(StudyAssistantHandler, "run_tutor_prompt") as generate,
@@ -299,10 +265,10 @@ class ASGITests(unittest.IsolatedAsyncioTestCase):
         path = self.database.engine.url.database + ".unmigrated"
         with self.assertRaisesRegex(RuntimeError, "explicit migration"):
             create_asgi_app({**self.config, "TESTING": False, "AXIOM_ENV": "development",
-                             "SQLALCHEMY_DATABASE_URI": f"sqlite:///{path}"})
+                             "DATABASE_URL": f"sqlite:///{path}"})
         self.assertFalse(Path(path).exists())
 
-    async def test_native_session_reads_match_flask_for_saved_data_and_access(self):
+    async def test_session_reads_preserve_saved_data_and_access(self):
         with self.database.transaction() as db:
             owner = User(username="owner", email="owner@example.test", password="fixture-hash")
             reader = User(username="reader", email="reader@example.test", password="fixture-hash")
@@ -316,8 +282,7 @@ class ASGITests(unittest.IsolatedAsyncioTestCase):
                                input_size=16, result_json='{"ok":true,"name":"lecture.txt","chunks":1}')
             db.add(job)
 
-        flask = self.flask_app.test_client(use_cookies=False)
-        serializer = self.flask_app.session_interface.get_signing_serializer(self.flask_app)
+        serializer = self.asgi.state.cookies.serializer
 
         def cookie(user_id):
             return "session=" + serializer.dumps({"user_id": user_id, "_permanent": True})
@@ -328,7 +293,6 @@ class ASGITests(unittest.IsolatedAsyncioTestCase):
         data_path = f"/api/session/{study.sid}/data"
         status_path = f"/api/session/{study.sid}/ingestion/{job.id}"
         wrong_session_path = f"/api/session/{other_study.sid}/ingestion/{job.id}"
-        tracked_headers = ("vary", "set-cookie", "content-type", "cache-control", "strict-transport-security")
 
         for path in (data_path, status_path):
             for signed_cookie, expected_code in ((owner_cookie, 200), (cookie(reader.id), 404),
@@ -336,12 +300,12 @@ class ASGITests(unittest.IsolatedAsyncioTestCase):
                                                  (expired, 401), (cookie(999999), 401)):
                 with self.subTest(path=path, code=expected_code):
                     headers = {"Cookie": signed_cookie}
-                    expected = flask.get(path, headers=headers, base_url=self.base_url)
                     actual = await self.client.get(path, headers=headers)
                     self.assertEqual(actual.status_code, expected_code)
-                    self.assertEqual((actual.status_code, actual.content), (expected.status_code, expected.data))
-                    for name in tracked_headers:
-                        self.assertEqual(actual.headers.get(name), expected.headers.get(name))
+                    self.assertEqual(actual.headers["cache-control"], "private, no-store")
+                    self.assertEqual(actual.headers["vary"], "Cookie")
+                    if signed_cookie == cookie(999999):
+                        self.assertIn("Max-Age=0", actual.headers["set-cookie"])
 
             allowed = await self.client.head(path, headers={"Cookie": owner_cookie})
             self.assertEqual((allowed.status_code, allowed.content), (200, b""))
@@ -351,18 +315,13 @@ class ASGITests(unittest.IsolatedAsyncioTestCase):
         missing_job = await self.client.get(wrong_session_path, headers={"Cookie": owner_cookie})
         self.assertEqual((missing_job.status_code, missing_job.json()), (404, {"ok": False, "error": "Job not found"}))
 
-        def unexpected_flask_read(*args, **kwargs):
-            self.fail("ASGI session read reached a Flask view")
 
-        with patch.dict(self.flask_app.view_functions, {
-            "api_session_data": unexpected_flask_read, "api_ingestion_status": unexpected_flask_read,
-        }):
-            metadata = (await self.client.get(data_path, headers={"Cookie": owner_cookie})).json()
-            self.assertEqual(metadata["notes"], "Réviser les angles")
-            self.assertEqual(metadata["summary"], "**Saved summary**")
-            self.assertEqual(metadata["ingestion"], {"job_id": job.id, "status": "succeeded", "error_code": None})
-            status = (await self.client.get(status_path, headers={"Cookie": owner_cookie})).json()
-            self.assertEqual(status["result"], {"ok": True, "name": "lecture.txt", "chunks": 1})
+        metadata = (await self.client.get(data_path, headers={"Cookie": owner_cookie})).json()
+        self.assertEqual(metadata["notes"], "Réviser les angles")
+        self.assertEqual(metadata["summary"], "**Saved summary**")
+        self.assertEqual(metadata["ingestion"], {"job_id": job.id, "status": "succeeded", "error_code": None})
+        status = (await self.client.get(status_path, headers={"Cookie": owner_cookie})).json()
+        self.assertEqual(status["result"], {"ok": True, "name": "lecture.txt", "chunks": 1})
 
     async def test_native_session_writes_enforce_csrf_ownership_and_source_fencing(self):
         with self.database.transaction() as db:
@@ -387,52 +346,47 @@ class ASGITests(unittest.IsolatedAsyncioTestCase):
                                            content=oversized())
         self.assertEqual(too_large.status_code, 413)
 
-        def unexpected_flask_write(*args, **kwargs):
-            self.fail("ASGI write reached a Flask view")
 
-        with patch.dict(self.flask_app.view_functions, dict.fromkeys(
-            ("api_create_session", "api_save_user_notes", "api_clear_docs", "api_delete_session"), unexpected_flask_write,
-        )):
-            created = await self.client.post(create_path, headers=headers, json={"content_type": "pdf"})
-            self.assertEqual(created.status_code, 200)
-            sid = created.json()["sid"]
-            path = f"/api/session/{sid}"
-            other_headers = self.credentials(other)
-            self.assertEqual((await self.client.post(f"{path}/save_notes", headers=other_headers, json={})).status_code, 404)
-            self.assertEqual((await self.client.post(f"{path}/clear_docs", headers=other_headers)).status_code, 404)
-            self.assertEqual((await self.client.delete(f"{path}/delete", headers=other_headers)).status_code, 404)
-            saved = await self.client.post(f"{path}/save_notes", headers=headers, json={"notes": "Keep my notes"})
-            self.assertEqual((saved.status_code, saved.json()), (200, {"ok": True}))
+        created = await self.client.post(create_path, headers=headers, json={"content_type": "pdf"})
+        self.assertEqual(created.status_code, 200)
+        sid = created.json()["sid"]
+        path = f"/api/session/{sid}"
+        other_headers = self.credentials(other)
+        self.assertEqual((await self.client.post(f"{path}/save_notes", headers=other_headers, json={})).status_code, 404)
+        self.assertEqual((await self.client.post(f"{path}/clear_docs", headers=other_headers)).status_code, 404)
+        self.assertEqual((await self.client.delete(f"{path}/delete", headers=other_headers)).status_code, 404)
+        saved = await self.client.post(f"{path}/save_notes", headers=headers, json={"notes": "Keep my notes"})
+        self.assertEqual((saved.status_code, saved.json()), (200, {"ok": True}))
 
-            uploads = Path(self.config["UPLOAD_FOLDER"])
-            owned_file = uploads / f"{sid}_lesson.pdf"
-            owned_file.write_bytes(b"fixture file")
-            shared_file = uploads / "shared-index.npz"
-            shared_file.write_bytes(b"fixture index")
-            with self.database.transaction() as db:
-                study = db.query(StudySession).filter_by(sid=sid).one()
-                study.pdf_filename = owned_file.name
-                study.raw_text = "Saved source"
-                study.summary = "Generated summary"
-                db.add(Interaction(study_session=study, question="Saved chat"))
-                jobs.enqueue(db, study, "fixture-job", "lecture.txt", "a" * 64, 12)
-            lease = jobs.claim(self.database, "fixture-job")
-            self.assertIsNotNone(lease)
+        uploads = Path(self.config["UPLOAD_FOLDER"])
+        owned_file = uploads / f"{sid}_lesson.pdf"
+        owned_file.write_bytes(b"fixture file")
+        shared_file = uploads / "shared-index.npz"
+        shared_file.write_bytes(b"fixture index")
+        with self.database.transaction() as db:
+            study = db.query(StudySession).filter_by(sid=sid).one()
+            study.pdf_filename = owned_file.name
+            study.raw_text = "Saved source"
+            study.summary = "Generated summary"
+            db.add(Interaction(study_session=study, question="Saved chat"))
+            jobs.enqueue(db, study, "fixture-job", "lecture.txt", "a" * 64, 12)
+        lease = jobs.claim(self.database, "fixture-job")
+        self.assertIsNotNone(lease)
 
-            cleared = await self.client.post(f"{path}/clear_docs", headers=headers)
-            self.assertEqual((cleared.status_code, cleared.json()), (200, {"ok": True}))
-            self.assertFalse(jobs.complete(self.database, lease, lambda _: self.fail("Stale worker published"), "{}"))
-            self.assertFalse(owned_file.exists())
-            self.assertTrue(shared_file.exists())
-            loaded = (await self.client.get(f"{path}/data", headers=headers)).json()
-            self.assertEqual((loaded["notes"], loaded["summary"], loaded["content_type"]), ("Keep my notes", "", "topic"))
-            with self.database.session() as db:
-                self.assertEqual(db.query(Interaction).one().question, "Saved chat")
+        cleared = await self.client.post(f"{path}/clear_docs", headers=headers)
+        self.assertEqual((cleared.status_code, cleared.json()), (200, {"ok": True}))
+        self.assertFalse(jobs.complete(self.database, lease, lambda _: self.fail("Stale worker published"), "{}"))
+        self.assertFalse(owned_file.exists())
+        self.assertTrue(shared_file.exists())
+        loaded = (await self.client.get(f"{path}/data", headers=headers)).json()
+        self.assertEqual((loaded["notes"], loaded["summary"], loaded["content_type"]), ("Keep my notes", "", "topic"))
+        with self.database.session() as db:
+            self.assertEqual(db.query(Interaction).one().question, "Saved chat")
 
-            deleted = await self.client.delete(f"{path}/delete", headers=headers)
-            self.assertEqual((deleted.status_code, deleted.json()), (200, {"ok": True}))
-            self.assertEqual((await self.client.get(f"{path}/data", headers=headers)).status_code, 404)
-            self.assertEqual((await self.client.get(f"{path}/ingestion/fixture-job", headers=headers)).status_code, 404)
+        deleted = await self.client.delete(f"{path}/delete", headers=headers)
+        self.assertEqual((deleted.status_code, deleted.json()), (200, {"ok": True}))
+        self.assertEqual((await self.client.get(f"{path}/data", headers=headers)).status_code, 404)
+        self.assertEqual((await self.client.get(f"{path}/ingestion/fixture-job", headers=headers)).status_code, 404)
 
     async def test_native_document_upload_and_annotations(self):
         with self.database.transaction() as db:
@@ -446,53 +400,48 @@ class ASGITests(unittest.IsolatedAsyncioTestCase):
         other_headers = self.credentials(other)
         file = {"file": ("lecture.txt", b"Synthetic document", "text/plain")}
 
-        def unexpected_flask_document_route(*args, **kwargs):
-            self.fail("ASGI document request reached a Flask view")
 
-        with patch.dict(self.flask_app.view_functions, dict.fromkeys(
-            ("api_upload_doc", "api_get_annotations", "api_save_annotations"), unexpected_flask_document_route,
-        )):
-            untrusted = await self.client.post(f"{path}/upload_doc", headers={**headers, "X-CSRF-Token": ""}, files=file)
-            self.assertEqual(untrusted.status_code, 403)
+        untrusted = await self.client.post(f"{path}/upload_doc", headers={**headers, "X-CSRF-Token": ""}, files=file)
+        self.assertEqual(untrusted.status_code, 403)
 
-            async def unread_upload():
-                self.fail("A cross-account upload body was parsed")
-                yield b""
+        async def unread_upload():
+            self.fail("A cross-account upload body was parsed")
+            yield b""
 
-            foreign = await self.client.post(f"{path}/upload_doc", headers={
-                **other_headers, "Content-Type": "multipart/form-data; boundary=fixture",
-            }, content=unread_upload())
-            self.assertEqual(foreign.status_code, 404)
-            oversized = await self.client.post(f"{path}/upload_doc", headers=headers,
-                                               files={"file": ("large.txt", b"x" * 512)})
-            self.assertEqual(oversized.status_code, 413)
-            multiple = await self.client.post(f"{path}/upload_doc", headers=headers,
-                                               files=[("file", ("first.txt", b"first")), ("file", ("second.txt", b"second"))])
-            self.assertEqual(multiple.status_code, 400)
-            invalid = await self.client.post(f"{path}/upload_doc", headers=headers,
-                                             files={"file": ("invalid.pdf", b"fixture text")})
-            self.assertEqual(invalid.status_code, 415)
-            with self.database.session() as db:
-                self.assertEqual(db.query(IngestionJob).count(), 0)
+        foreign = await self.client.post(f"{path}/upload_doc", headers={
+            **other_headers, "Content-Type": "multipart/form-data; boundary=fixture",
+        }, content=unread_upload())
+        self.assertEqual(foreign.status_code, 404)
+        oversized = await self.client.post(f"{path}/upload_doc", headers=headers,
+                                           files={"file": ("large.txt", b"x" * 512)})
+        self.assertEqual(oversized.status_code, 413)
+        multiple = await self.client.post(f"{path}/upload_doc", headers=headers,
+                                           files=[("file", ("first.txt", b"first")), ("file", ("second.txt", b"second"))])
+        self.assertEqual(multiple.status_code, 400)
+        invalid = await self.client.post(f"{path}/upload_doc", headers=headers,
+                                         files={"file": ("invalid.pdf", b"fixture text")})
+        self.assertEqual(invalid.status_code, 415)
+        with self.database.session() as db:
+            self.assertEqual(db.query(IngestionJob).count(), 0)
 
-            submitted = await self.client.post(f"{path}/upload_doc", headers=headers, files=file)
-            self.assertEqual(submitted.status_code, 202)
-            job_id = submitted.json()["job_id"]
-            self.assertEqual(submitted.headers["Location"], f"{path}/ingestion/{job_id}")
-            self.assertEqual(submitted.headers["Preference-Applied"], "respond-async")
-            self.assertTrue(process_once(self.database, self.config["UPLOAD_FOLDER"], job_id))
-            status = (await self.client.get(submitted.headers["Location"], headers=headers)).json()
-            self.assertEqual((status["status"], status["result"]["type"]), ("succeeded", "txt"))
+        submitted = await self.client.post(f"{path}/upload_doc", headers=headers, files=file)
+        self.assertEqual(submitted.status_code, 202)
+        job_id = submitted.json()["job_id"]
+        self.assertEqual(submitted.headers["Location"], f"{path}/ingestion/{job_id}")
+        self.assertEqual(submitted.headers["Preference-Applied"], "respond-async")
+        self.assertTrue(process_once(self.database, self.config["UPLOAD_FOLDER"], job_id))
+        status = (await self.client.get(submitted.headers["Location"], headers=headers)).json()
+        self.assertEqual((status["status"], status["result"]["type"]), ("succeeded", "txt"))
 
-            annotation = {"page": 1, "id": 7, "text": "Synthetic document", "color": "yellow", "rects": []}
-            rejected = await self.client.post(f"{path}/annotations", headers=other_headers, json={"annotations": []})
-            self.assertEqual(rejected.status_code, 404)
-            malformed = await self.client.post(f"{path}/annotations", headers=headers, json={"annotations": "invalid"})
-            self.assertEqual(malformed.status_code, 400)
-            saved = await self.client.post(f"{path}/annotations", headers=headers, json={"annotations": [annotation]})
-            self.assertEqual(saved.status_code, 200)
-            result = await self.client.get(f"{path}/annotations", headers=headers)
-            self.assertEqual(result.json(), {"ok": True, "annotations": [annotation]})
+        annotation = {"page": 1, "id": 7, "text": "Synthetic document", "color": "yellow", "rects": []}
+        rejected = await self.client.post(f"{path}/annotations", headers=other_headers, json={"annotations": []})
+        self.assertEqual(rejected.status_code, 404)
+        malformed = await self.client.post(f"{path}/annotations", headers=headers, json={"annotations": "invalid"})
+        self.assertEqual(malformed.status_code, 400)
+        saved = await self.client.post(f"{path}/annotations", headers=headers, json={"annotations": [annotation]})
+        self.assertEqual(saved.status_code, 200)
+        result = await self.client.get(f"{path}/annotations", headers=headers)
+        self.assertEqual(result.json(), {"ok": True, "annotations": [annotation]})
 
     async def test_native_chat_protects_and_persists_generated_messages(self):
         with self.database.transaction() as db:
@@ -506,13 +455,8 @@ class ASGITests(unittest.IsolatedAsyncioTestCase):
         reply = "## Inverse operations\n\n- Use **subtraction**."
         body = {"message": "How do I isolate x?", "history": [{"role": "user", "content": "Prior question"}]}
 
-        def unexpected_flask_route(**kwargs):
-            self.fail("ASGI tutor request reached a Flask view")
 
         with (
-            patch.dict(self.flask_app.view_functions, dict.fromkeys(
-                ("api_chat_message", "api_thread_messages", "api_summarize"), unexpected_flask_route,
-            )),
             patch.object(StudyAssistantHandler, "get_tutoring") as generate,
             patch.object(StudyAssistantHandler, "summarize_content") as summarize,
         ):

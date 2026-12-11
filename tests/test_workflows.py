@@ -2,7 +2,6 @@ import io
 import json
 import os
 import sqlite3
-import secrets
 import unittest
 from contextlib import closing
 from datetime import date
@@ -14,9 +13,7 @@ from unittest.mock import patch
 import httpx
 import numpy as np
 import requests
-from flask.testing import FlaskClient
 
-from axiom import create_app
 from axiom.ai.agents import StudyAgents
 from axiom.ai.assistant import StudyAssistantHandler
 from axiom.ai.embeddings import CLOUDFLARE_MODEL, DIMENSIONS, EMBED_MODEL, embed_chunks, embed_query
@@ -25,24 +22,13 @@ from axiom.ai.reranking import rerank
 from axiom.ai.retrieval import RAGHelper
 from axiom.media import transcribe_audio
 from axiom.models import StudySession, User
-from axiom.web_db import db
 from axiom.ocr import ocr_pdf
 from axiom.services.document_ingestion import source_key
 from axiom.services.tutoring import build_handler
 from pypdf import PdfWriter
 
 
-class CSRFClient(FlaskClient):
-    """Simulate the browser's per-session CSRF header in workflow tests."""
-    def open(self, *args, **kwargs):
-        if kwargs.get("method", "GET").upper() not in {"GET", "HEAD", "OPTIONS"}:
-            headers = dict(kwargs.get("headers") or {})
-            if "X-CSRF-Token" not in headers:
-                with self.session_transaction() as session:
-                    token = session.setdefault("csrf_token", secrets.token_urlsafe(32))
-                headers["X-CSRF-Token"] = token
-            kwargs["headers"] = headers
-        return super().open(*args, **kwargs)
+from http_fixture import CSRFClient, make_app
 
 
 class StudyWorkflowTests(unittest.TestCase):
@@ -58,19 +44,18 @@ class StudyWorkflowTests(unittest.TestCase):
         self.config = {
             "TESTING": True,
             "SECRET_KEY": "test-session",
-            "SQLALCHEMY_DATABASE_URI": f"sqlite:///{self.root / 'study.db'}",
+            "DATABASE_URL": f"sqlite:///{self.root / 'study.db'}",
             "UPLOAD_FOLDER": str(self.root / "uploads"),
         }
 
     def new_app(self):
-        app = create_app(self.config)
-        app.test_client_class = CSRFClient
-        with app.app_context():
-            self.addCleanup(db.engine.dispose)
-        return app
+        return make_app(self, self.config)
 
-    def session_handler(self, study):
-        return build_handler(study, db.session.get(User, study.user_id), self.config["UPLOAD_FOLDER"])
+    def client_for(self, app=None):
+        return self.enterContext(CSRFClient(app or self.new_app(), follow_redirects=False))
+
+    def session_handler(self, db, study):
+        return build_handler(study, db.get(User, study.user_id), self.config["UPLOAD_FOLDER"])
 
     def register_student(self, client, name="student"):
         response = client.post("/api/auth/register", json={
@@ -79,8 +64,8 @@ class StudyWorkflowTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
 
     def test_session_views_and_access(self):
-        client = self.new_app().test_client()
-        self.assertEqual(client.get("/dashboard").location, "/login")
+        client = self.client_for()
+        self.assertEqual(client.get("/dashboard").headers["location"], "/login")
         self.assertEqual(client.get("/api/user/stats").status_code, 401)
         self.register_student(client)
         for kind, marker in (("topic", 'id="panel-chat"'), ("youtube", 'id="panel-chat"'),
@@ -88,108 +73,108 @@ class StudyWorkflowTests(unittest.TestCase):
                              ("audio", "Audio file not available."), ("text", 'id="listen-btn"')):
             with self.subTest(kind=kind):
                 result = client.post("/api/session/create", json={"topic": "Algebra", "content_type": kind})
-                sid = result.json["sid"]
+                sid = result.json()["sid"]
                 response = client.get(f"/session/{sid}", follow_redirects=True)
                 self.assertEqual(response.status_code, 200)
-                self.assertIn(marker, response.get_data(as_text=True))
+                self.assertIn(marker, response.text)
                 if kind == "chat":
-                    self.assertEqual(response.request.path, f"/chat/{sid}")
+                    self.assertEqual(response.request.url.path, f"/chat/{sid}")
         self.register_student(client, "second")
         self.assertEqual(client.get(f"/session/{sid}").status_code, 404)
         self.assertEqual(client.post(f"/api/session/{sid}/save_notes", json={"notes": "x"}).status_code, 404)
 
     def test_uploaded_text_and_notes_survive_restart_and_model_switch(self):
-        client = self.new_app().test_client()
+        client = self.client_for()
         self.register_student(client)
-        sid = client.post("/api/session/create", json={"topic": "Algebra"}).json["sid"]
+        sid = client.post("/api/session/create", json={"topic": "Algebra"}).json()["sid"]
         url = f"/api/session/{sid}"
-        upload = client.post(f"{url}/upload_doc", data={"file": (io.BytesIO(b"Linear equations"), "lesson.txt")})
-        self.assertEqual(upload.json["type"], "txt")
-        self.assertGreater(upload.json["chunks"], 0)
-        self.assertTrue(client.post(f"{url}/save_notes", json={"notes": "Review lesson"}).json["ok"])
-        selection = client.post("/api/user/model", json={"model_id": "openrouter_qwen"}).json
+        upload = client.post(f"{url}/upload_doc", files={"file": ("lesson.txt", b"Linear equations")})
+        self.assertEqual(upload.json()["type"], "txt")
+        self.assertGreater(upload.json()["chunks"], 0)
+        self.assertTrue(client.post(f"{url}/save_notes", json={"notes": "Review lesson"}).json()["ok"])
+        selection = client.post("/api/user/model", json={"model_id": "openrouter_qwen"}).json()
         self.assertTrue(selection["ok"])
         self.assertEqual(selection["model_id"], "openrouter_free")
-        self.assertGreater(client.get(f"{url}/data").json["doc_count"], 0)
+        self.assertGreater(client.get(f"{url}/data").json()["doc_count"], 0)
 
         restarted = self.new_app()
-        with restarted.app_context():
-            study = db.session.query(StudySession).filter_by(sid=sid).one()
+        with restarted.state.database.session() as db:
+            study = db.query(StudySession).filter_by(sid=sid).one()
             self.assertEqual((study.content_type, study.notes), ("text", "Review lesson"))
-            handler = self.session_handler(study)
+            handler = self.session_handler(db, study)
             self.assertEqual(handler.provider, "openrouter")
             self.assertIn("Linear equations", handler.rag_helper.query("equations"))
 
     def test_replica_reads_latest_source_and_model_and_clear_is_durable(self):
         a, b = self.new_app(), self.new_app()
-        ca, cb = a.test_client(), b.test_client()
+        ca, cb = self.client_for(a), self.client_for(b)
         self.register_student(ca)
         self.assertEqual(cb.post("/api/auth/login", json={"identifier": "student", "password": "test-password"}).status_code, 200)
-        sid = ca.post("/api/session/create", json={"topic": "Fixture"}).json["sid"]
+        sid = ca.post("/api/session/create", json={"topic": "Fixture"}).json()["sid"]
         url = f"/api/session/{sid}"
-        self.assertTrue(ca.post(f"{url}/upload_doc", data={"file": (io.BytesIO(b"Initial algebra"), "first.txt")}).json["ok"])
-        with b.app_context():
-            first = self.session_handler(db.session.query(StudySession).filter_by(sid=sid).one())
+        self.assertTrue(ca.post(f"{url}/upload_doc", files={"file": ("first.txt", b"Initial algebra")}).json()["ok"])
+        with b.state.database.session() as db:
+            first = self.session_handler(db, db.query(StudySession).filter_by(sid=sid).one())
             self.assertEqual(first.provider, "groq")
             self.assertEqual(first.rag_helper.source_text, "Initial algebra")
-        self.assertTrue(ca.post("/api/user/model", json={"model_id": "openrouter_free"}).json["ok"])
-        self.assertTrue(ca.post(f"{url}/save_notes", json={"notes": "Keep my own notes"}).json["ok"])
-        self.assertTrue(ca.post(f"{url}/upload_doc", data={"file": (io.BytesIO(b"Replacement geometry"), "second.txt")}).json["ok"])
-        with b.app_context():
-            second = self.session_handler(db.session.query(StudySession).filter_by(sid=sid).one())
+        self.assertTrue(ca.post("/api/user/model", json={"model_id": "openrouter_free"}).json()["ok"])
+        self.assertTrue(ca.post(f"{url}/save_notes", json={"notes": "Keep my own notes"}).json()["ok"])
+        self.assertTrue(ca.post(f"{url}/upload_doc", files={"file": ("second.txt", b"Replacement geometry")}).json()["ok"])
+        with b.state.database.session() as db:
+            second = self.session_handler(db, db.query(StudySession).filter_by(sid=sid).one())
             self.assertEqual(second.provider, "openrouter")
             self.assertEqual(second.rag_helper.source_text, "Replacement geometry")
-        self.assertGreater(cb.get(f"{url}/data").json["doc_count"], 0)
-        self.assertTrue(ca.post(f"{url}/clear_docs").json["ok"])
-        with self.new_app().app_context():
-            study = db.session.query(StudySession).filter_by(sid=sid).one()
+        self.assertGreater(cb.get(f"{url}/data").json()["doc_count"], 0)
+        self.assertTrue(ca.post(f"{url}/clear_docs").json()["ok"])
+        with self.new_app().state.database.session() as db:
+            study = db.query(StudySession).filter_by(sid=sid).one()
             self.assertEqual(study.content_type, "topic")
             self.assertFalse(study.raw_text or study.embed_key or study.transcript_json)
             self.assertEqual(study.notes, "Keep my own notes")
-            self.assertIsNone(self.session_handler(study).rag_helper)
-        loaded = cb.get(f"{url}/data").json
+            self.assertIsNone(self.session_handler(db, study).rag_helper)
+        loaded = cb.get(f"{url}/data").json()
         self.assertEqual(loaded["doc_count"], 0)
         self.assertEqual(loaded["notes"], "Keep my own notes")
 
     def test_allowlisted_creation_override_survives_restart(self):
         app = self.new_app()
-        client = app.test_client()
+        client = self.client_for(app)
         self.register_student(client)
-        sid = client.post("/api/session/create", json={"topic": "Fixture", "provider": "openrouter", "model": "openrouter/free"}).json["sid"]
-        with self.new_app().app_context():
-            self.assertEqual(self.session_handler(db.session.query(StudySession).filter_by(sid=sid).one()).provider, "openrouter")
+        sid = client.post("/api/session/create", json={"topic": "Fixture", "provider": "openrouter", "model": "openrouter/free"}).json()["sid"]
+        with self.new_app().state.database.session() as db:
+            self.assertEqual(self.session_handler(db, db.query(StudySession).filter_by(sid=sid).one()).provider, "openrouter")
 
     def test_study_prompts_inject_session_details_and_source_text(self):
-        client = self.new_app().test_client()
+        client = self.client_for()
         self.register_student(client)
         sid = client.post("/api/session/create", json={
             "topic": "Linear equations", "category": "Mathematics", "knowledge_level": "beginner",
             "learning_goal": "Solve for a variable", "time_available": "2 hours", "learning_style": "auditory",
-        }).json["sid"]
+        }).json()["sid"]
         url = f"/api/session/{sid}"
-        self.assertEqual(client.get(f"{url}/data").json["style"], "auditory")
+        self.assertEqual(client.get(f"{url}/data").json()["style"], "auditory")
 
         with (
             patch.object(StudyAgents, "_make_agent", side_effect=lambda prompt, **_: (None, prompt)),
             patch.object(StudyAgents, "_direct_chat", return_value="Study guidance") as chat,
         ):
-            self.assertTrue(client.post(f"{url}/analyze", json={}).json["ok"])
+            self.assertTrue(client.post(f"{url}/analyze", json={}).json()["ok"])
             analysis = "\n".join(chat.call_args.args)
             for value in ("Linear equations", "Mathematics", "beginner", "Solve for a variable", "2 hours"):
                 self.assertIn(value, analysis)
             self.assertNotIn("auditory", analysis)
 
             lesson = "Inverse operations undo addition and multiplication."
-            upload = client.post(f"{url}/upload_doc", data={"file": (io.BytesIO(lesson.encode()), "lesson.txt")})
-            self.assertTrue(upload.json["ok"])
+            upload = client.post(f"{url}/upload_doc", files={"file": ("lesson.txt", lesson.encode())})
+            self.assertTrue(upload.json()["ok"])
             chat.return_value = json.dumps([{
                 "question": "Which operations undo each other?",
                 "options": ["Addition and subtraction", "Addition and division", "Division and subtraction", "None"],
                 "answer": "A", "explanation": "They are inverse operations.",
             }])
             quiz = client.post(f"{url}/quiz", json={"difficulty": "easy", "num_questions": 1})
-            self.assertTrue(quiz.json["ok"])
-            self.assertEqual(json.loads(quiz.json["result"])[0]["answer"], "Addition and subtraction")
+            self.assertTrue(quiz.json()["ok"])
+            self.assertEqual(json.loads(quiz.json()["result"])[0]["answer"], "Addition and subtraction")
             system_prompt, task_prompt = chat.call_args.args
             self.assertIn("Student level: beginner", system_prompt)
             self.assertIn("exactly 1 multiple-choice", task_prompt)
@@ -198,9 +183,9 @@ class StudyWorkflowTests(unittest.TestCase):
             self.assertIn('"answer":"Option A"', task_prompt)
 
     def test_youtube_session_renders_new_and_saved_markdown(self):
-        client = self.new_app().test_client()
+        client = self.client_for()
         self.register_student(client)
-        sid = client.post("/api/session/create", json={"topic": "Algebra", "content_type": "youtube"}).json["sid"]
+        sid = client.post("/api/session/create", json={"topic": "Algebra", "content_type": "youtube"}).json()["sid"]
         url = f"/api/session/{sid}"
         summary = "```markdown\n## Main ideas\n\n- **Variables**\n\n```python\nx = 3\n```\n```"
         reply = "## Tutor reply\n\n<script>example()</script>\n\n- Use **substitution**."
@@ -208,10 +193,10 @@ class StudyWorkflowTests(unittest.TestCase):
             patch.object(StudyAssistantHandler, "summarize_content", return_value=summary),
             patch.object(StudyAssistantHandler, "get_tutoring", return_value=reply),
         ):
-            generated = client.post(f"{url}/summarize").json
-            chat = client.post(f"{url}/tutor", json={"question": "Explain x"}).json
+            generated = client.post(f"{url}/summarize").json()
+            chat = client.post(f"{url}/tutor", json={"question": "Explain x"}).json()
 
-        page = client.get(f"/session/{sid}").get_data(as_text=True)
+        page = client.get(f"/session/{sid}").text
         self.assertIn("<h2>Main ideas</h2>", page)
         self.assertIn("<h2>Tutor reply</h2>", page)
         self.assertIn('<pre><code class="language-python">x = 3', page)
@@ -223,15 +208,15 @@ class StudyWorkflowTests(unittest.TestCase):
         self.assertIn("&lt;script&gt;example()&lt;/script&gt;", chat["result_html"])
 
     def test_threaded_chat_renders_replies_and_keeps_raw_conversation(self):
-        client = self.new_app().test_client()
+        client = self.client_for()
         self.register_student(client)
-        sid = client.post("/api/session/create", json={"topic": "Algebra", "content_type": "chat"}).json["sid"]
+        sid = client.post("/api/session/create", json={"topic": "Algebra", "content_type": "chat"}).json()["sid"]
         url = f"/api/session/{sid}/thread"
-        tid = client.post(f"{url}/new").json["thread_id"]
+        tid = client.post(f"{url}/new").json()["thread_id"]
         reply = "## Solving equations\n\n| Step | Action |\n| --- | --- |\n| 1 | Isolate x |"
         with patch.object(StudyAssistantHandler, "get_tutoring", return_value=reply):
-            sent = client.post(f"{url}/{tid}/chat", json={"message": "How do I solve for x?"}).json
-        loaded = client.get(f"{url}/{tid}/messages").json["messages"]
+            sent = client.post(f"{url}/{tid}/chat", json={"message": "How do I solve for x?"}).json()
+        loaded = client.get(f"{url}/{tid}/messages").json()["messages"]
         self.assertEqual(loaded[1]["content"], reply)
         self.assertEqual(loaded[1]["content_html"], sent["result_html"])
         self.assertIn("<table>", sent["result_html"])
@@ -243,14 +228,14 @@ class StudyWorkflowTests(unittest.TestCase):
             conn.execute('CREATE TABLE study_session (id INTEGER PRIMARY KEY, sid TEXT UNIQUE, user_id INTEGER NOT NULL REFERENCES "user"(id), transcript_json TEXT)')
             conn.execute("INSERT INTO study_session VALUES (1, 'older-session', 1, ?)",
                          (json.dumps([{"text": "First lesson", "start": 0}]),))
-        with self.new_app().app_context():
-            session = db.session.get(StudySession, 1)
+        with self.new_app().state.database.session() as db:
+            session = db.get(StudySession, 1)
             self.assertEqual(session.sid, "older-session")
             self.assertEqual(session.annotations_json, "[]")
-            self.assertIn("First lesson", self.session_handler(session).rag_helper.query("lesson"))
+            self.assertIn("First lesson", self.session_handler(db, session).rag_helper.query("lesson"))
 
     def test_pdf_upload_reuses_existing_embedding_file(self):
-        client = self.new_app().test_client()
+        client = self.client_for()
         self.register_student(client)
         # Fixture uses the on-disk layout written by earlier versions of the app.
         writer = PdfWriter()
@@ -258,24 +243,24 @@ class StudyWorkflowTests(unittest.TestCase):
         pdf = io.BytesIO()
         writer.write(pdf)
         pdf_bytes = pdf.getvalue()
-        with client.application.app_context():
-            user = db.session.query(User).one()
+        with client.app.state.database.session() as db:
+            user = db.query(User).one()
             key = source_key(user.uid, sha256(pdf_bytes).hexdigest())
         uploads = Path(self.config["UPLOAD_FOLDER"])
         cached = uploads / f"embed_{key}.npz"
         np.savez_compressed(cached, chunks=np.array(["cached lesson"]),
                             embeddings=np.ones((1, 4), dtype=np.float32), text_hash=np.array([key]))
-        sid = client.post("/api/session/create", json={"topic": "Cached PDF"}).json["sid"]
+        sid = client.post("/api/session/create", json={"topic": "Cached PDF"}).json()["sid"]
         with patch("axiom.services.document_ingestion.ocr_pdf") as ocr, \
              patch("axiom.services.document_ingestion.read_pdf_text", return_value="PDF text"):
             response = client.post(f"/api/session/{sid}/upload_doc",
-                                   data={"file": (io.BytesIO(pdf_bytes), "lesson.pdf")})
-        self.assertEqual(response.json["chunks"], 1)
+                                   files={"file": ("lesson.pdf", pdf_bytes)})
+        self.assertEqual(response.json()["chunks"], 1)
         ocr.assert_not_called()
         index = RAGHelper(cache_dir=str(uploads))
         self.assertTrue(index.restore_cache(key))
         self.assertEqual(index.chunks, ["cached lesson"])
-        self.assertTrue(client.delete(f"/api/session/{sid}/delete").json["ok"])
+        self.assertTrue(client.delete(f"/api/session/{sid}/delete").json()["ok"])
         self.assertTrue(cached.is_file())
 
     def test_unsafe_object_cache_is_rejected_without_deletion(self):
@@ -424,14 +409,14 @@ class StudyWorkflowTests(unittest.TestCase):
 
     def test_cloudflare_tutor_selection_and_transcription_fallback(self):
         with patch.dict(os.environ, {"CLOUDFLARE_ACCOUNT_ID": "acct", "CLOUDFLARE_API_TOKEN": "workers"}):
-            client = self.new_app().test_client()
+            client = self.client_for()
             self.register_student(client)
-            models = client.get("/api/user/models").json["models"]
+            models = client.get("/api/user/models").json()["models"]
             workers_models = [model for model in models if model["provider"] == "cloudflare"]
             self.assertEqual(len(workers_models), 2)
             self.assertTrue(all(model["available"] for model in workers_models))
             result = client.post("/api/user/model", json={"model_id": "cloudflare_gemma"})
-            self.assertTrue(result.json["ok"])
+            self.assertTrue(result.json()["ok"])
             self.assertEqual(get_base_url("cloudflare"), "https://api.cloudflare.com/client/v4/accounts/acct/ai/v1")
             with patch("axiom.media._transcribe_groq", return_value=None), \
                  patch("axiom.media.cloudflare.run", return_value={"text": "Workers transcript"}) as workers:

@@ -8,20 +8,20 @@ from unittest.mock import Mock, patch
 
 from axiom import create_app
 from axiom.models import User
-from axiom.web_db import db
+from http_fixture import client_for, make_app
 
 
 class SecurityTests(unittest.TestCase):
     def setUp(self):
         directory = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(patch.dict(os.environ, {"GROQ_API_KEY": "fixture", "GOOGLE_CLIENT_ID": "", "GOOGLE_CLIENT_SECRET": "", "GOOGLE_REDIRECT_URI": ""}))
-        self.config = {"TESTING": True, "SECRET_KEY": "isolated-test-key", "SQLALCHEMY_DATABASE_URI": f"sqlite:///{directory / 'fixture.db'}", "UPLOAD_FOLDER": str(directory / "uploads")}
-        self.app = create_app(self.config)
-        self.client = self.app.test_client()
+        self.config = {"TESTING": True, "SECRET_KEY": "isolated-test-key", "DATABASE_URL": f"sqlite:///{directory / 'fixture.db'}", "UPLOAD_FOLDER": str(directory / "uploads")}
+        self.app = make_app(self, self.config)
+        self.client = client_for(self, self.app)
 
     def headers(self, page="/register"):
         response = self.client.get(page)
-        token = re.search(r'<meta name="csrf-token" content="([^\"]+)"', response.get_data(as_text=True)).group(1)
+        token = re.search(r'<meta name="csrf-token" content="([^\"]+)"', response.text).group(1)
         return {"X-CSRF-Token": token}
 
     def register(self):
@@ -37,7 +37,7 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         cookie = response.headers.get("Set-Cookie")
         self.assertIn("HttpOnly", cookie)
-        self.assertIn("SameSite=Lax", cookie)
+        self.assertIn("SameSite=lax", cookie)
         self.assertEqual(response.headers["Cache-Control"], "private, no-store")
         self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
         self.assertEqual(self.client.post("/api/auth/logout", headers=headers).status_code, 403)
@@ -48,8 +48,8 @@ class SecurityTests(unittest.TestCase):
         response = self.client.post("/api/auth/register", headers=self.headers(),
                                     json={"username": ["invalid"], "email": "fixture@example.test", "password": secret_fixture})
         self.assertEqual(response.status_code, 400)
-        self.assertIn("username", response.json["error"])
-        self.assertNotIn(secret_fixture, response.get_data(as_text=True))
+        self.assertIn("username", response.json()["error"])
+        self.assertNotIn(secret_fixture, response.text)
         self.assertEqual(self.register().status_code, 200)
         headers = self.headers("/dashboard")
         response = self.client.post("/api/session/create", headers=headers, json={"content_type": "unsupported"})
@@ -59,12 +59,10 @@ class SecurityTests(unittest.TestCase):
 
     def test_deleted_user_session_is_not_authenticated(self):
         self.assertEqual(self.register().status_code, 200)
-        with self.app.app_context():
-            db.session.delete(db.session.query(User).one())
-            db.session.commit()
+        with self.app.state.database.transaction() as db:
+            db.delete(db.query(User).one())
         self.assertEqual(self.client.get("/api/user/stats").status_code, 401)
-        with self.client.session_transaction() as session:
-            self.assertNotIn("user_id", session)
+        self.assertIsNone(self.client.cookies.get("session"))
 
     def test_debug_removed_and_unknown_model_rejected(self):
         self.assertEqual(self.client.post("/api/debug", json={"msg": "fixture"}).status_code, 404)
@@ -77,10 +75,10 @@ class SecurityTests(unittest.TestCase):
             create_app({**self.config, "AXIOM_ENV": "production", "SECRET_KEY": "short"})
         with self.assertRaisesRegex(RuntimeError, "AXIOM_TRUSTED_HOSTS"):
             create_app({**self.config, "AXIOM_ENV": "production", "SECRET_KEY": "x" * 64, "AXIOM_TRUSTED_HOSTS": ()})
-        production = create_app({**self.config, "AXIOM_ENV": "production", "SECRET_KEY": "x" * 64, "AXIOM_TRUSTED_HOSTS": ("axiom.example.test",)})
-        c = production.test_client()
+        production = make_app(self, {**self.config, "AXIOM_ENV": "production", "SECRET_KEY": "x" * 64, "AXIOM_TRUSTED_HOSTS": ("axiom.example.test",)})
+        c = client_for(self, production)
         self.assertEqual(c.get("/login").status_code, 400)
-        response = c.get("/login", base_url="https://axiom.example.test")
+        response = c.get("https://axiom.example.test/login")
         self.assertEqual(response.status_code, 200)
         self.assertIn("Secure", response.headers["Set-Cookie"])
         self.assertIn("max-age", response.headers["Strict-Transport-Security"])
@@ -95,15 +93,14 @@ class SecurityTests(unittest.TestCase):
     def test_oauth_email_is_not_implicit_account_link(self, post, get):
         self.assertEqual(self.register().status_code, 200)
         self.client.post("/api/auth/logout", headers=self.headers("/dashboard"))
-        self.app.config.update(GOOGLE_CLIENT_ID="fixture", GOOGLE_CLIENT_SECRET="fixture")
+        self.app.state.config.update(GOOGLE_CLIENT_ID="fixture", GOOGLE_CLIENT_SECRET="fixture")
         self.client.get("/auth/google")
-        with self.client.session_transaction() as session:
-            state = session["oauth_state"]
+        state = self.app.state.cookies.open(self.client.cookies.get("session"))["oauth_state"]
         post.return_value = Mock(status_code=200, json=lambda: {"access_token": "fixture-token"})
         get.return_value = Mock(status_code=200, json=lambda: {"sub": "fixture-google-id", "email": "fixture@example.test", "email_verified": True})
         self.assertEqual(self.client.get(f"/auth/google/callback?code=fixture&state={state}").status_code, 302)
-        with self.app.app_context():
-            self.assertIsNone(db.session.query(User).one().google_id)
+        with self.app.state.database.transaction() as db:
+            self.assertIsNone(db.query(User).one().google_id)
         self.assertEqual(self.client.get("/api/user/stats").status_code, 401)
         self.assertEqual(self.client.get(f"/auth/google/callback?code=fixture&state={state}").status_code, 302)
         self.assertEqual(post.call_count, 1)

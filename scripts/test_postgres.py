@@ -1,18 +1,16 @@
 """Check Axiom's migration, document queue, and ASGI tutor on disposable PostgreSQL.
 
-Install with `poetry install -E postgres -E asgi` and put `initdb` and `pg_ctl` on PATH.
+Install with `poetry install -E postgres` and put `initdb` and `pg_ctl` on PATH.
 Run `poetry run python scripts/test_postgres.py` from the project directory.
 """
 
 import asyncio
 import os
-import secrets
 import socket
 import subprocess
 import sys
 import unittest
 from datetime import timedelta
-from importlib.util import find_spec
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -21,6 +19,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import httpx
+from fastapi.testclient import TestClient
 from sqlalchemy import URL, select
 from werkzeug.security import generate_password_hash
 
@@ -89,23 +88,27 @@ class PostgresTests(unittest.TestCase):
 
         app = create_app({"AXIOM_ENV": "development", "SECRET_KEY": "fixture-only",
                           "DATABASE_URL": str(self.url), "UPLOAD_FOLDER": str(self.directory / "uploads")})
-        self.addCleanup(app.extensions["axiom_database"].close)
-        client = app.test_client()
-        self.assertEqual(client.get("/health/ready").json["status"], "ready")
+        self.addCleanup(app.state.database.close)
+        client = self.enterContext(TestClient(app, follow_redirects=False))
+        self.assertEqual(client.get("/health/ready").json()["status"], "ready")
 
         def post(path, **data):
-            with client.session_transaction() as session:
-                token = session.setdefault("csrf_token", secrets.token_urlsafe(32))
+            cookies = app.state.cookies
+            session = cookies.open(client.cookies.get(cookies.name))
+            if "csrf_token" not in session:
+                client.get("/history" if session.get("user_id") else "/login")
+                session = cookies.open(client.cookies.get(cookies.name))
+            token = session["csrf_token"]
             response = client.post(path, json=data, headers={"X-CSRF-Token": token})
-            self.assertEqual(response.status_code, 200, response.json)
-            return response.json
+            self.assertEqual(response.status_code, 200, response.json())
+            return response.json()
 
         post("/api/auth/login", identifier="fixture", password=password)
         session_path = f"/api/session/{sid}"
-        reopened = client.get(f"{session_path}/data").json
+        reopened = client.get(f"{session_path}/data").json()
         self.assertEqual(reopened["notes"], "Réviser les équations")
         self.assertEqual(reopened["summary"], "**Saved summary**")
-        messages = client.get(f"{session_path}/thread/{thread_id}/messages").json["messages"]
+        messages = client.get(f"{session_path}/thread/{thread_id}/messages").json()["messages"]
         self.assertEqual(messages[0]["content"], "What is a coefficient?")
         self.assertEqual(messages[1]["content"], "A **multiplier**.")
         self.assertIn("<strong>multiplier</strong>", messages[1]["content_html"])
@@ -170,10 +173,7 @@ class PostgresTests(unittest.TestCase):
             self.assertIsNone(expired.lease_until)
             self.assertEqual(session.get(StudySession, earlier.id).raw_text, "Keep this source")
 
-    @unittest.skipUnless(find_spec("fastapi") and find_spec("a2wsgi"), "ASGI extra is optional")
     def test_asgi_generation_releases_connections_and_rejects_replaced_sources(self):
-        from axiom.asgi import asgi_from_flask
-
         admin = Database(self.url)
         self.addCleanup(admin.close)
         with admin.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
@@ -184,12 +184,12 @@ class PostgresTests(unittest.TestCase):
             "UPLOAD_FOLDER": str(self.directory / "tutor-uploads"),
             "DB_POOL_SIZE": 1, "DB_MAX_OVERFLOW": 0, "DB_POOL_TIMEOUT": 1, "AXIOM_TUTOR_CONCURRENCY": 1,
         })
-        database = app.extensions["axiom_database"]
+        database = app.state.database
         with database.transaction() as session:
             owner = User(username="student", email="student@example.test", password="fixture-hash")
             study = StudySession(user=owner, topic="Equations")
             session.add(study)
-        cookie = app.session_interface.get_signing_serializer(app).dumps({
+        cookie = app.state.cookies.serializer.dumps({
             "user_id": owner.id, "csrf_token": "test-token",
         })
         headers = {"Cookie": f"session={cookie}", "X-CSRF-Token": "test-token"}
@@ -203,7 +203,7 @@ class PostgresTests(unittest.TestCase):
             return "Outdated generated text"
 
         async def overlap_requests():
-            asgi = asgi_from_flask(app)
+            asgi = app
             async with asgi.router.lifespan_context(asgi), httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=asgi), base_url="http://localhost", headers=headers,
             ) as client:

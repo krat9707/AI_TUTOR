@@ -1,0 +1,120 @@
+"""Learner pages rendered directly by the ASGI application."""
+
+from urllib.parse import quote
+
+from fastapi import Request
+from fastapi.responses import PlainTextResponse, RedirectResponse
+from jinja2 import Environment, FileSystemLoader, select_autoescape
+from sqlalchemy import select
+from starlette.templating import Jinja2Templates
+
+from .ai.providers import available_models
+from .config import ROOT
+from .markdown import render_session_markdown
+from .models import Interaction, StudySession
+from .security import csrf_token
+from .services import accounts, sessions
+from .services.errors import ServiceError
+
+
+def asset_url(path, v=None):
+    url = f"/static/{quote(path)}"
+    return url if v is None else f"{url}?v={v}"
+
+
+def register_pages(app, database, cookies):
+    env = Environment(loader=FileSystemLoader(ROOT / "templates"), autoescape=select_autoescape())
+    env.filters["session_markdown"] = render_session_markdown
+    env.globals["asset_url"] = asset_url
+    templates = Jinja2Templates(env=env)
+
+    def render(request, login, name, **context):
+        response = templates.TemplateResponse(request, name, {"csrf_token": csrf_token(login), **context})
+        return cookies.save(login, response)
+
+    def logged_in(request, login, operation):
+        with database.session() as db:
+            user = accounts.account_from_session(db, login)
+            if user is None:
+                return cookies.save(login, RedirectResponse("/login", status_code=302))
+            try:
+                return operation(db, user)
+            except ServiceError as error:
+                return cookies.save(login, PlainTextResponse(error.message, status_code=error.status))
+
+    def session_list(db, account_id):
+        return select(StudySession).where(StudySession.user_id == account_id).order_by(StudySession.created_at.desc())
+
+    @app.api_route("/", methods=["GET", "HEAD"])
+    @app.api_route("/about", methods=["GET", "HEAD"])
+    def public_page(request: Request):
+        login = cookies.open(request.cookies.get(cookies.name))
+        name = "about.html" if request.url.path == "/about" else "landing.html"
+        with database.session() as db:
+            return render(request, login, name, user=accounts.account_from_session(db, login))
+
+    @app.api_route("/login", methods=["GET", "HEAD"], name="login_page")
+    @app.api_route("/register", methods=["GET", "HEAD"], name="register_page")
+    def auth_page(request: Request):
+        login = cookies.open(request.cookies.get(cookies.name))
+        with database.session() as db:
+            if accounts.account_from_session(db, login):
+                return cookies.save(login, RedirectResponse("/dashboard", status_code=302))
+            return render(request, login, "auth.html", mode=request.url.path.rsplit("/", 1)[1])
+
+    @app.api_route("/dashboard", methods=["GET", "HEAD"])
+    def dashboard(request: Request):
+        login = cookies.open(request.cookies.get(cookies.name))
+        return logged_in(request, login, lambda db, user: render(
+            request, login, "dashboard.html", user=user, models=available_models(),
+            sessions=db.scalars(session_list(db, user.id).limit(10)).all(),
+        ))
+
+    @app.api_route("/session/{sid}", methods=["GET", "HEAD"])
+    def session_view(request: Request, sid: str):
+        login = cookies.open(request.cookies.get(cookies.name))
+
+        def view(db, user):
+            study = sessions.get_owned(db, user.id, sid)
+            if study.content_type == "chat":
+                target = request.url_for("chat_session_view", sid=sid).path
+                return cookies.save(login, RedirectResponse(target, status_code=302))
+
+            media_url = ""
+            if study.content_type in {"pdf", "audio"} and study.pdf_filename:
+                filename = study.pdf_filename[len(sid) + 1:]
+                media_url = request.url_for(f"serve_{study.content_type}", sid=sid, filename=filename).path
+            if study.content_type == "pdf":
+                return render(request, login, "pdf_session.html", user=user, session=study, pdf_url=media_url)
+            if study.content_type in {"audio", "text"}:
+                return render(request, login, "reader.html", user=user, session=study, audio_url=media_url)
+            messages = db.scalars(select(Interaction).filter_by(session_id=study.id, kind="chat")
+                                  .order_by(Interaction.created_at.asc())).all()
+            return render(request, login, "session.html", user=user, session=study, messages=messages)
+
+        return logged_in(request, login, view)
+
+    @app.api_route("/chat/{sid}", methods=["GET", "HEAD"])
+    def chat_session_view(request: Request, sid: str):
+        login = cookies.open(request.cookies.get(cookies.name))
+        return logged_in(request, login, lambda db, user: render(
+            request, login, "chat_session.html", user=user, session=sessions.get_owned(db, user.id, sid),
+        ))
+
+    @app.api_route("/history", methods=["GET", "HEAD"])
+    def history(request: Request):
+        login = cookies.open(request.cookies.get(cookies.name))
+        return logged_in(request, login, lambda db, user: render(
+            request, login, "history.html", user=user, sessions=db.scalars(session_list(db, user.id)).all(),
+        ))
+
+    @app.api_route("/profile", methods=["GET", "HEAD"])
+    def profile(request: Request):
+        login = cookies.open(request.cookies.get(cookies.name))
+        return logged_in(request, login, lambda db, user: render(
+            request, login, "profile.html", user=user, **accounts.stats(db, user.id),
+        ))
+
+    @app.api_route("/ping", methods=["GET", "HEAD"])
+    def ping():
+        return PlainTextResponse("ok")
