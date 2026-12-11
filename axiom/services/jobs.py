@@ -62,8 +62,15 @@ def claim(database: Database, job_id: str | None = None) -> Claim | None:
     now = utc_now()
     with database.transaction() as db:
         _write_lock(db)
-        db.execute(update(IngestionJob).where(IngestionJob.status == "running", IngestionJob.lease_until <= now,
-                                              IngestionJob.attempts >= MAX_ATTEMPTS)
+        postgres = db.get_bind().dialect.name == "postgresql"
+        expired = and_(IngestionJob.status == "running", IngestionJob.lease_until <= now,
+                       IngestionJob.attempts >= MAX_ATTEMPTS)
+        if postgres:
+            # Lease cleanup must skip locked rows for the same reason as job selection.
+            unlocked = (select(IngestionJob.id).where(expired).with_for_update(skip_locked=True)
+                        .cte("unlocked_expired_jobs"))
+            expired = IngestionJob.id == unlocked.c.id
+        db.execute(update(IngestionJob).where(expired)
                    .values(status="failed", error_code="attempts_exhausted", lease_token=None, lease_until=None, updated_at=now))
         ready = or_(and_(IngestionJob.status == "queued", IngestionJob.available_at <= now),
                     and_(IngestionJob.status == "running", IngestionJob.lease_until <= now))
@@ -71,7 +78,7 @@ def claim(database: Database, job_id: str | None = None) -> Claim | None:
         if job_id:
             query = query.where(IngestionJob.id == job_id)
         query = query.order_by(IngestionJob.created_at, IngestionJob.id).limit(1)
-        if db.get_bind().dialect.name == "postgresql":
+        if postgres:
             query = query.with_for_update(skip_locked=True)
         job = db.scalar(query)
         if job is None:

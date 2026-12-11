@@ -1,4 +1,4 @@
-"""Rehearse Axiom's relational migration against a disposable PostgreSQL cluster.
+"""Check Axiom's migration and document queue on a disposable PostgreSQL cluster.
 
 Install with `poetry install -E postgres` and put `initdb` and `pg_ctl` on PATH.
 Run `poetry run python scripts/test_postgres.py` from the project directory.
@@ -10,9 +10,12 @@ import socket
 import subprocess
 import sys
 import unittest
+from datetime import timedelta
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from uuid import uuid4
 
 from sqlalchemy import URL, select
 from werkzeug.security import generate_password_hash
@@ -23,13 +26,18 @@ from axiom import create_app
 from axiom.database import Database, database_url
 from axiom.migrations import LATEST_VERSION, schema_version, upgrade_database
 from axiom.migrations.transfer import copy_sqlite
-from axiom.models import IngestionJob, Interaction, StudySession, User
+from axiom.models import IngestionJob, Interaction, StudySession, User, utc_now
+from axiom.services import jobs
+from axiom.storage import LocalDocumentSpool
+from axiom.worker import process_once
 
 
-class MigrationRehearsal(unittest.TestCase):
-    def __init__(self, directory):
-        super().__init__("test_transfer_and_reopen")
+class PostgresTests(unittest.TestCase):
+    def __init__(self, method, directory):
+        super().__init__(method)
         self.directory = directory
+        self.url = URL.create("postgresql+psycopg", username="axiom_fixture", database="postgres",
+                              query={"host": str(directory), "port": "5432"})
 
     def test_transfer_and_reopen(self):
         source_path = self.directory / "source.db"
@@ -52,9 +60,7 @@ class MigrationRehearsal(unittest.TestCase):
                                      input_digest="b" * 64, input_size=10))
         sid = study.sid
 
-        url = URL.create("postgresql+psycopg", username="axiom_fixture", database="postgres",
-                         query={"host": str(self.directory), "port": "5432"})
-        target = Database(url)
+        target = Database(self.url)
         self.addCleanup(target.close)
         self.assertEqual(schema_version(target.engine), 0)
         self.assertEqual(upgrade_database(target.engine), LATEST_VERSION)
@@ -77,7 +83,7 @@ class MigrationRehearsal(unittest.TestCase):
             copy_sqlite(source_path, target)
 
         app = create_app({"AXIOM_ENV": "development", "SECRET_KEY": "fixture-only",
-                          "DATABASE_URL": str(url), "UPLOAD_FOLDER": str(self.directory / "uploads")})
+                          "DATABASE_URL": str(self.url), "UPLOAD_FOLDER": str(self.directory / "uploads")})
         self.addCleanup(app.extensions["axiom_database"].close)
         client = app.test_client()
         self.assertEqual(client.get("/health/ready").json["status"], "ready")
@@ -112,6 +118,53 @@ class MigrationRehearsal(unittest.TestCase):
             self.assertEqual(new_message.id, 60)
             self.assertEqual(session.get(IngestionJob, "fixture-job").status, "succeeded")
 
+    def test_locked_expired_job_does_not_stall_another_upload(self):
+        admin = Database(self.url)
+        self.addCleanup(admin.close)
+        with admin.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+            connection.exec_driver_sql("CREATE DATABASE queue_fixture")
+        url = self.url.set(database="queue_fixture").update_query_dict({"options": "-c lock_timeout=500ms"})
+        database = Database(url)
+        self.addCleanup(database.close)
+        upgrade_database(database.engine)
+
+        uploads = str(self.directory / "queue-uploads")
+        spool = LocalDocumentSpool(uploads)
+        expired_id, ready_id = str(uuid4()), str(uuid4())
+        lesson = "Synthetic geometry lesson"
+        digest, size = spool.stage(ready_id, BytesIO(lesson.encode()), "txt")
+        with database.transaction() as session:
+            owner = User(username="fixture", email="fixture@example.test", password="fixture-hash")
+            earlier = StudySession(user=owner, topic="Earlier upload", raw_text="Keep this source")
+            later = StudySession(user=owner, topic="Ready upload")
+            session.add_all([earlier, later])
+            session.flush()
+            expired = jobs.enqueue(session, earlier, expired_id, "earlier.txt", digest, size)
+            expired.status = "running"
+            expired.attempts = jobs.MAX_ATTEMPTS
+            expired.lease_token = str(uuid4())
+            expired.lease_until = utc_now() - timedelta(seconds=1)
+            jobs.enqueue(session, later, ready_id, "lesson.txt", digest, size)
+
+        with database.transaction() as lock_holder:
+            lock_holder.get(IngestionJob, expired_id, with_for_update=True)
+            with patch("axiom.ai.retrieval.embedding_models", return_value={}):
+                self.assertTrue(process_once(database, uploads))
+            self.assertFalse(spool.path(ready_id).exists())
+            with database.session() as session:
+                ready = session.get(IngestionJob, ready_id)
+                self.assertEqual((ready.status, ready.attempts), ("succeeded", 1))
+                self.assertEqual(session.get(StudySession, later.id).raw_text, lesson)
+                self.assertEqual(session.get(IngestionJob, expired_id).status, "running")
+
+        self.assertFalse(process_once(database, uploads))
+        with database.session() as session:
+            expired = session.get(IngestionJob, expired_id)
+            self.assertEqual((expired.status, expired.error_code), ("failed", "attempts_exhausted"))
+            self.assertIsNone(expired.lease_token)
+            self.assertIsNone(expired.lease_until)
+            self.assertEqual(session.get(StudySession, earlier.id).raw_text, "Keep this source")
+
 
 def main():
     # libpq must not inherit a production host, service or connection option.
@@ -132,7 +185,9 @@ def main():
                 patch.object(socket.socket, "connect", side_effect=AssertionError("Unexpected network connection")),
                 patch.object(socket.socket, "connect_ex", side_effect=AssertionError("Unexpected network connection")),
             ):
-                result = unittest.TextTestRunner(verbosity=2).run(MigrationRehearsal(directory))
+                suite = unittest.TestSuite(PostgresTests(method, directory)
+                                           for method in unittest.defaultTestLoader.getTestCaseNames(PostgresTests))
+                result = unittest.TextTestRunner(verbosity=2).run(suite)
             return not result.wasSuccessful()
         finally:
             subprocess.run([*control, "-m", "fast", "stop"], check=True)
