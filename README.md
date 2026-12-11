@@ -68,7 +68,9 @@ Local development defaults to `AXIOM_ENV=development`. Production must explicitl
 
 `DATABASE_URL` defaults to the local `instance/axiom.db` SQLite database. Schema upgrades are explicit, versioned, and transactional; starting the web application does not mutate the schema. Use `poetry run python -m axiom.migrations status` to check it. The initial revision adopts compatible existing SQLite schemas without deleting rows; an inconsistent or unrecognized legacy schema is rejected instead of silently repaired. Back up the SQLite database and its uploads before upgrading.
 
-PostgreSQL uses the `postgresql+psycopg://` dialect. The driver is required before using it. Production requires PostgreSQL with `sslmode=verify-full`, in addition to the HTTP security configuration. Set `DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, and `DB_POOL_TIMEOUT` to size the per-process connection pool. Budget connections across web and worker processes. PostgreSQL DDL compilation is verified; the actual PostgreSQL driver and runtime tests are pending. The installed dependency lock is unchanged.
+PostgreSQL uses the `postgresql+psycopg://` dialect. Install the locked driver with `poetry install -E postgres`. Production requires PostgreSQL with `sslmode=verify-full`, in addition to the HTTP security configuration. Set `DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, and `DB_POOL_TIMEOUT` to size the per-process connection pool. Budget connections across web and worker processes.
+
+With `initdb` and `pg_ctl` on your PATH, run `poetry run python scripts/test_postgres.py` to rehearse the transfer on a disposable local cluster. The rehearsal checks schema upgrades, transfer rollback, saved content and new records after migration. It passed on PostgreSQL 18.6 with synthetic data.
 
 ### Migration rehearsal and document jobs
 

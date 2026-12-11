@@ -39,6 +39,10 @@ pyyaml = ">=6.0.0"
 requests = ">=2.31.0"
 flask-sqlalchemy = "^3.1.1"
 numpy = "^2.4.2"
+psycopg = {version = "^3.3.10", extras = ["binary"], optional = true}
+
+[tool.poetry.extras]
+postgres = ["psycopg"]
 
 [build-system]
 requires = ["poetry-core"]
