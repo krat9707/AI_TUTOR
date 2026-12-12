@@ -59,12 +59,17 @@ function axiomMarkdown(value, options = {}, parse = (text, settings) => marked.p
 }
 
 const AXIOM_JOB_WAIT_MS = 15 * 60 * 1000;
-async function axiomWaitForIngestion(sid, jobId, onStatus) {
-  const deadline = Date.now() + AXIOM_JOB_WAIT_MS;
+async function axiomWaitForIngestion(sid, jobId, onStatus, { signal, timeoutMs = AXIOM_JOB_WAIT_MS, queueTimeoutMs } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  const queueDeadline = queueTimeoutMs ? Date.now() + queueTimeoutMs : deadline;
+  let started = false;
   let delay = 1000;
   while (Date.now() < deadline) {
+    if (signal?.aborted) return {ok: false, status: 'cancelled'};
     try {
-      const response = await axiomFetch(`/api/session/${encodeURIComponent(sid)}/ingestion/${encodeURIComponent(jobId)}`);
+      const timeout = AbortSignal.timeout(10000);
+      const response = await axiomFetch(`/api/session/${encodeURIComponent(sid)}/ingestion/${encodeURIComponent(jobId)}`,
+        {signal: signal ? AbortSignal.any([signal, timeout]) : timeout});
       const data = await response.json();
       if ([401, 403, 404].includes(response.status)) return {ok: false, error: data.error || 'Processing status unavailable.'};
       if (response.ok) {
@@ -72,6 +77,10 @@ async function axiomWaitForIngestion(sid, jobId, onStatus) {
         if (data.status === 'succeeded') return data.result || {ok: false, error: 'Processing result unavailable.'};
         if (['failed', 'cancelled'].includes(data.status)) {
           return {ok: false, status: data.status, error_code: data.error_code, error: data.error || 'Processing failed.'};
+        }
+        started ||= data.status === 'running' || data.attempts > 0;
+        if (!started && data.status === 'queued' && Date.now() >= queueDeadline) {
+          return {ok: false, pending: true, error: 'YouTube import is still queued. Check that the ingestion worker is running.'};
         }
       }
     } catch (_) { /* A transient network error does not cancel the durable job. */ }

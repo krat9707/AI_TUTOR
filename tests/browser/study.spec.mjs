@@ -352,7 +352,7 @@ test('One learner creates, studies, and reopens all six modes through Dashboard 
       await dialog.getByRole('button', { name: mode === 'audio' ? 'Transcribe & study' : 'Start learning' }).click();
       await expect(page).toHaveURL(/\/session\/[\w-]+$/);
 
-      // The YouTube route can open while its source job is still importing.
+      // The published transcript is ready when the YouTube route opens.
       if (mode === 'youtube') {
         await expect(page.locator('#transcript-list')).toContainText('An equation balances both sides.');
       }
@@ -656,7 +656,49 @@ test('Audio and YouTube material reopen with the player, transcript, and saved s
   await expect(page.locator('#summary-content strong')).toHaveText('equal');
 });
 
-test('A quota-limited YouTube import resumes from History in the same session', async ({ page }) => {
+test('A YouTube link shows dashboard progress until extraction succeeds', async ({ page }) => {
+  await register(page);
+  await page.goto('/dashboard');
+  const id = 'Rl0ludWTLxs';
+  let polls = 0;
+  let release;
+  const extraction = new Promise(resolve => { release = resolve; });
+  await page.route(/\/api\/session\/[^/]+\/ingestion\/[^/]+$/, async route => {
+    polls += 1;
+    if (polls < 3) {
+      await route.fulfill({ json: { ok: true, status: polls === 1 ? 'queued' : 'running', attempts: polls - 1 } });
+      return;
+    }
+    await extraction;
+    await route.continue();
+  });
+  await page.route('https://www.youtube.com/embed/**', route => route.fulfill({
+    contentType: 'text/html', body: '<p>Player fixture</p>',
+  }));
+  await page.getByRole('button', { name: 'YouTube', exact: true }).click();
+  await page.getByLabel('YouTube URL').fill('https://youtu.be/' + id);
+  await page.getByRole('button', { name: 'Start learning' }).click();
+  const toast = page.getByRole('complementary', { name: 'YouTube import' });
+  try {
+    await expect(toast.getByRole('status')).toHaveText('YouTube import queued…');
+    await expect(toast.getByRole('status')).toHaveText('Extracting the YouTube transcript…');
+    await expect(page).toHaveURL('/dashboard');
+    await expect(page.locator('#yt-iframe')).toHaveCount(0);
+    const bounds = await toast.boundingBox();
+    expect(bounds.y + bounds.height).toBeCloseTo(page.viewportSize().height - 16, 0);
+  } finally {
+    release();
+  }
+  await expect(page).toHaveURL(/\/session\/[\w-]+$/);
+  await expect(page.locator('#transcript-list')).toContainText('An equation balances both sides.');
+  const iframe = page.locator('#yt-iframe');
+  const src = new URL(await iframe.getAttribute('src'));
+  expect(src.pathname).toBe('/embed/' + id);
+  expect(src.searchParams.get('origin')).toBe(new URL(page.url()).origin);
+  await expect(page.frameLocator('#yt-iframe').getByText('Player fixture')).toBeVisible();
+});
+
+test('A quota-limited YouTube import can retry on Dashboard in the same session', async ({ page }) => {
   await register(page);
   await page.goto('/dashboard');
   await page.getByRole('button', {name: 'YouTube'}).click();
@@ -666,18 +708,35 @@ test('A quota-limited YouTube import resumes from History in the same session', 
   const queued = await receipt;
   expect(queued.status()).toBe(202);
   const sid = new URL(queued.url()).pathname.split('/')[3];
-  await expect(page).toHaveURL(new RegExp(`/session/${sid}$`));
-  await expect(page.getByRole('button', { name: 'Save key and retry' })).toBeVisible();
+  const toast = page.getByRole('complementary', { name: 'YouTube import' });
+  await expect(toast.getByRole('status')).toContainText('quota');
+  await expect(page).toHaveURL('/dashboard');
 
-  await page.goto('/history');
-  await page.getByRole('link', { name: /YouTube Video/ }).click();
-  await page.locator('form').getByLabel('Supadata API key').fill('browser-fixture-key');
+  await toast.getByLabel('Supadata API key').fill('browser-fixture-key');
   const retry = page.waitForResponse(response => response.url().endsWith('/retry'));
-  await page.getByRole('button', { name: 'Save key and retry' }).click();
+  await toast.getByRole('button', { name: 'Save key and retry' }).click();
   expect((await retry).status()).toBe(202);
   await expect(page.locator('#transcript-list')).toContainText('An equation balances both sides.');
   await expect(page).toHaveURL(new RegExp(`/session/${sid}$`));
   expect((await (await page.request.get('/api/user/stats')).json()).total_sessions).toBe(1);
+});
+
+test('A failed YouTube import can still resume from History', async ({ page }) => {
+  const headers = await register(page);
+  const sid = await createSession(page, headers, 'YouTube recovery', 'youtube');
+  const path = '/api/session/' + sid;
+  const submit = await page.request.post(path + '/add_youtube', {
+    headers, data: { url: 'https://youtu.be/fixtureYT02' },
+  });
+  expect(submit.status()).toBe(202);
+  await page.goto('/history');
+  await page.getByRole('link', { name: /YouTube recovery/ }).click();
+  await page.getByLabel('Supadata API key').fill('browser-fixture-key');
+  const retry = page.waitForResponse(response => response.url().endsWith('/retry'));
+  await page.getByRole('button', { name: 'Save key and retry' }).click();
+  expect((await retry).status()).toBe(202);
+  await expect(page.locator('#transcript-list')).toContainText('An equation balances both sides.');
+  await expect(page).toHaveURL('/session/' + sid);
 });
 
 test('Dashboard creates a topic, reopens it and deletes it with confirmation', async ({ page }) => {

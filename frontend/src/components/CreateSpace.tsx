@@ -60,7 +60,9 @@ function AudioPreview({ file }: { file: File }) {
   return <audio controls src={url || undefined} />;
 }
 
-export function CreateSpace({ selection, close }: { selection: Selection; close: () => void }) {
+export function CreateSpace({ selection, close, startYouTube }: {
+  selection: Selection; close: () => void; startYouTube: (url: string) => void;
+}) {
   const { source } = selection;
   const dialog = useRef<HTMLDialogElement>(null);
   const [file, setFile] = useState(selection.file);
@@ -92,7 +94,8 @@ export function CreateSpace({ selection, close }: { selection: Selection; close:
     let topic = title.trim();
     if (source === 'youtube') {
       if (!validVideo(url)) return setError('Enter a valid YouTube video URL.');
-      topic = 'YouTube Video';
+      startYouTube(url);
+      return;
     }
     if (source === 'text') {
       if (!text) return setError('Paste some text to study.');
@@ -120,12 +123,7 @@ export function CreateSpace({ selection, close }: { selection: Selection; close:
         category: read('category'), knowledge_level: read('level') || 'intermediate', learning_goal: read('goal'),
       });
       setCreated({ id, type });
-      if (source === 'youtube') {
-        setPending('Submitting link…');
-        const response = await mutate('/api/session/' + id + '/add_youtube', 'POST', { url });
-        const result = await response.json();
-        if (!response.ok || !result.ok) throw new Error(result.error || 'Could not submit link.');
-      } else if (material) {
+      if (material) {
         const body = new FormData();
         const extension = material.name.split('.').pop()!.toLowerCase();
         const filename = material.name.length <= 180 && /^[a-zA-Z0-9]/.test(material.name)

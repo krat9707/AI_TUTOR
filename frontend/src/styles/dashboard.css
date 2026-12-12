@@ -202,6 +202,25 @@ dialog p { margin: 12px 0; }
 .dialog-actions { justify-content: end; margin-top: 24px; }
 .delete-confirm { color: white; background: #bb2037; }
 .delete-confirm:hover:enabled { background: #96152b; }
+.youtube-import-toast {
+  position: fixed;
+  z-index: 20;
+  inset: auto auto calc(16px + env(safe-area-inset-bottom)) 50%;
+  transform: translateX(-50%);
+  width: min(430px, calc(100% - 24px));
+  padding: 10px 12px 10px 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 8px 24px #0002;
+  font-size: 13px;
+}
+.youtube-import-header, .youtube-import-toast form { display: flex; align-items: center; gap: 8px; }
+.youtube-import-header p { flex: 1; }
+.youtube-import-toast form { flex-wrap: wrap; margin-top: 6px; }
+.youtube-import-toast input { flex: 1 1 140px; min-width: 0; padding: 7px; border: 1px solid var(--line); border-radius: 6px; }
+.youtube-import-toast button[type="submit"] { border: 1px solid var(--line); }
 @media (prefers-reduced-motion: no-preference) {
   button, a { transition: color .12s, background .12s; }
   .sources svg, .send svg, .recent header svg { transition: transform .22s cubic-bezier(.2,.8,.2,1); }

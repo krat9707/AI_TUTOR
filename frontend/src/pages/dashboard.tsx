@@ -10,6 +10,7 @@ import { createRoot } from 'react-dom/client';
 import { useEffect, useRef, useState } from 'react';
 import { mutate } from '../api/client';
 import { CreateSpace, createSpace, fileSource, sources, type Selection, type Source } from '../components/CreateSpace';
+import { YouTubeImport } from '../components/YouTubeImport';
 import { DeleteSpaceDialog, spaceTypes, type Space } from '../components/Spaces';
 import '../styles/dashboard.css';
 
@@ -47,6 +48,7 @@ function Dashboard({ user, spaces, models, model }: Data) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [selection, setSelection] = useState<Selection>();
+  const [youTubeUrl, setYouTubeUrl] = useState<string>();
   const [recent, setRecent] = useState(spaces);
   const [menu, setMenu] = useState('');
   const [deleting, setDeleting] = useState<Space>();
@@ -151,7 +153,8 @@ function Dashboard({ user, spaces, models, model }: Data) {
         <div className="sources">
           {(Object.keys(sources) as Source[]).map(source => {
             const { Icon, label } = sources[source];
-            return <PressButton key={source} aria-label={label} disabled={busy} className={source} onClick={() => setSelection({source})}>
+            return <PressButton key={source} aria-label={label} disabled={busy || (source === 'youtube' && !!youTubeUrl)}
+              className={source} onClick={() => setSelection({source})}>
               <Icon />{source === 'topic' ? <span><span className="verb">Study a </span>topic</span> : label}
             </PressButton>;
           })}
@@ -210,7 +213,11 @@ function Dashboard({ user, spaces, models, model }: Data) {
         </div>
       </section>
     </main>
-    {selection && <CreateSpace selection={selection} close={() => setSelection(undefined)} />}
+    {selection && <CreateSpace selection={selection} close={() => setSelection(undefined)} startYouTube={url => {
+      setSelection(undefined);
+      setYouTubeUrl(url);
+    }} />}
+    {youTubeUrl && <YouTubeImport url={youTubeUrl} dismiss={() => setYouTubeUrl(undefined)} />}
     {deleting && <DeleteSpaceDialog space={deleting} onDismiss={() => setDeleting(undefined)} onDeleted={space => {
       setRecent(items => items.filter(item => item.id !== space.id));
       setDeleting(undefined);

@@ -24,6 +24,7 @@ _ERROR_MESSAGES = {
     "missing_or_corrupt_input": "The staged file is unavailable. Upload it again.",
     "storage_unavailable": "Source storage is unavailable. Please retry.",
     "processing_failed": "Document processing failed. Please retry.",
+    "processing_interrupted": "Source processing was interrupted. Please retry.",
     "attempts_exhausted": "Source processing could not finish in the retry budget.",
     "transcription_failed": "Audio transcription failed. Check provider credentials or try again.",
     "audio_processing_failed": "Audio processing failed. Please retry.",
@@ -32,6 +33,9 @@ _ERROR_MESSAGES = {
     "USER_KEY_INVALID": "Supadata rejected your key. Update it to retry.",
     "youtube_provider_unavailable": "The transcript provider is unavailable. Please retry.",
     "youtube_empty_transcript": "This video returned an empty transcript.",
+    "youtube_no_transcript": "This video has no available transcript.",
+    "youtube_video_unavailable": "The transcript provider could not access this video.",
+    "youtube_transcript_incomplete": "The transcript provider did not finish the request. Try again.",
     "youtube_indexing_failed": "Transcript indexing failed. Please retry.",
     "superseded": "The source was replaced or cleared.",
 }

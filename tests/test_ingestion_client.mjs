@@ -5,12 +5,12 @@ import vm from 'node:vm';
 
 const script = readFileSync(new URL('../static/js/api.js', import.meta.url), 'utf8');
 
-function client(responses) {
+function client(responses, clock = Date) {
   const calls = [];
   const context = vm.createContext({
     window: {location: {origin: 'https://axiom.example.test'}},
     document: {querySelector: () => ({content: 'fixture-csrf'})},
-    URL, Headers, Date,
+    URL, Headers, Date: clock, AbortSignal,
     setTimeout: callback => callback(),
     fetch: async (url, options) => {
       calls.push({url: String(url), options});
@@ -52,4 +52,15 @@ test('cross-origin requests never send credentials or CSRF tokens', () => {
   const {context, calls} = client([]);
   assert.throws(() => context.axiomFetch('https://other.example.test/api', {method: 'POST'}), /same-origin/);
   assert.equal(calls.length, 0);
+});
+
+test('an unclaimed YouTube job can stop waiting while remaining queued', async () => {
+  let now = 0;
+  const {context, calls} = client([[200, {status: 'queued', attempts: 0}]], {
+    now: () => { const previous = now; now += 50; return previous; },
+  });
+  const result = await context.axiomWaitForIngestion('sid-fixture', 'job-fixture', undefined, {queueTimeoutMs: 100});
+  assert.equal(result.pending, true);
+  assert.match(result.error, /worker is running/);
+  assert.equal(calls.length, 1);
 });

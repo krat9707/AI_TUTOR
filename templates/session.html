@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
   <title>{{ study.topic or 'Session' }} — Axiom</title>
   <link rel="stylesheet" href="{{ asset_url('css/markdown.css') }}"/>
-  <script src="{{ asset_url('js/api.js', v=2) }}"></script>
+  <script src="{{ asset_url('js/api.js', v=3) }}"></script>
   {% include "frontend_assets.html" %}
 </head>
 <body>
@@ -14,6 +14,6 @@
   <script id="study-data" type="application/json">{{ study | tojson }}</script>
   <noscript>Enable JavaScript to use this workspace. <a href="/dashboard">Back to Dashboard</a></noscript>
   <script>const SESSION_ID = {{ study.sid | tojson }};</script>
-  <script src="{{ asset_url('js/ingestion_status.js') }}"></script>
+  <script src="{{ asset_url('js/ingestion_status.js', v=2) }}"></script>
 </body>
 </html>

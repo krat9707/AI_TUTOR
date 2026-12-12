@@ -135,6 +135,8 @@ body {
   border-bottom: 1px solid var(--g5);
   flex-shrink: 0;
 }
+.study-watch-link { margin-inline-start: auto; white-space: nowrap; text-decoration: none; }
+@media (max-width: 580px) { .tr-tabs { flex-wrap: wrap; } }
 .tr-tab {
   display: flex; align-items: center; gap: 5px;
   padding: 9px 10px 7px;

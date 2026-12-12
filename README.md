@@ -51,13 +51,13 @@ poetry run python -m axiom.migrations upgrade
 poetry run python run.py
 ```
 
-Start the ingestion worker in another terminal in the same project:
+The local launcher starts the ingestion worker with the web server. When running Uvicorn directly, start the worker in another terminal in the same project:
 
 ```sh
 poetry run python -m axiom.worker
 ```
 
-PDF, audio, pasted or uploaded text, and YouTube imports use this worker. The browser shows job progress and can reopen a pending session after a refresh.
+PDF, audio, pasted or uploaded text, and YouTube imports use this worker. The dashboard shows YouTube progress in a bottom toast and opens the study space after extraction succeeds. History can reopen a pending import after a refresh.
 
 Open Axiom in your browser and create an account to reach the dashboard. [Open the local app](http://127.0.0.1:5000)
 

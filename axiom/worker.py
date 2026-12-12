@@ -107,6 +107,13 @@ def process_once(database: Database, upload_dir: str, job_id: str | None = None,
         else:
             discard_objects(storage, files)
         return True
+    except KeyboardInterrupt:
+        # A stopped local launcher should release the active attempt for the next worker.
+        try:
+            terminal = jobs.fail(database, work, "processing_interrupted", True) == "failed"
+        except Exception:
+            log.warning("Interrupted source will be recovered when its lease expires")
+        raise
     finally:
         stop.set()
         heartbeat.join(timeout=2)

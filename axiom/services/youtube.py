@@ -6,6 +6,7 @@ import logging
 import math
 import os
 import re
+import time
 from dataclasses import dataclass
 from urllib.parse import parse_qs, urlsplit
 
@@ -19,6 +20,8 @@ from .document_ingestion import source_key
 from .errors import ServiceError
 
 log = logging.getLogger(__name__)
+TRANSCRIPT_URL = "https://api.supadata.ai/v1/transcript"
+TRANSCRIPT_WAIT_SECONDS = 90
 
 
 def _get_pool_keys():
@@ -30,21 +33,58 @@ def _get_pool_keys():
 
 
 def _try_supadata_key(api_key, video_id):
-    url = f"https://api.supadata.ai/v1/youtube/transcript?url=https://www.youtube.com/watch?v={video_id}"
+    headers = {"x-api-key": api_key}
+    params = {"url": f"https://www.youtube.com/watch?v={video_id}", "mode": "native"}
     try:
-        r = requests.get(url, headers={"x-api-key": api_key}, timeout=20, allow_redirects=False)
-        if r.status_code == 200:
-            return r.json()
-        elif r.status_code == 429:
+        response = requests.get(TRANSCRIPT_URL, params=params, headers=headers, timeout=20, allow_redirects=False)
+        if response.status_code == 429:
             return None
-        elif r.status_code == 401:
+        if response.status_code == 401:
             raise RuntimeError("INVALID_KEY")
-        else:
-            raise RuntimeError("TRANSCRIPT_PROVIDER_ERROR")
+        if response.status_code == 206:
+            raise RuntimeError("TRANSCRIPT_UNAVAILABLE")
+        if response.status_code in (403, 404):
+            raise RuntimeError("VIDEO_UNAVAILABLE")
+        if response.status_code == 200:
+            return response.json()
+        if response.status_code == 202:
+            payload = response.json()
+            job_id = payload.get("jobId") if isinstance(payload, dict) else None
+            if isinstance(job_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", job_id):
+                return _wait_for_transcript(job_id, headers)
+        raise RuntimeError("TRANSCRIPT_PROVIDER_ERROR")
     except requests.exceptions.RequestException:
         raise RuntimeError("TRANSCRIPT_NETWORK_ERROR") from None
     except ValueError:
         raise RuntimeError("TRANSCRIPT_PROVIDER_ERROR") from None
+
+
+def _wait_for_transcript(job_id, headers):
+    deadline = time.monotonic() + TRANSCRIPT_WAIT_SECONDS
+    while (remaining := deadline - time.monotonic()) > 1:
+        time.sleep(1)
+        try:
+            response = requests.get(f"{TRANSCRIPT_URL}/{job_id}", headers=headers,
+                                    timeout=min(10, remaining - 1), allow_redirects=False)
+        except requests.exceptions.RequestException:
+            continue
+        if response.status_code == 429 or response.status_code >= 500:
+            continue
+        if response.status_code != 200:
+            break
+        payload = response.json()
+        status = payload.get("status") if isinstance(payload, dict) else None
+        if status == "completed":
+            return payload.get("result") or payload
+        if status == "failed":
+            error = payload.get("error")
+            if error == "transcript-unavailable" or (isinstance(error, dict) and error.get("error") == "transcript-unavailable"):
+                raise RuntimeError("TRANSCRIPT_UNAVAILABLE")
+            break
+        if status not in {"queued", "active"}:
+            break
+    # The provider accepted this job. Let the learner retry explicitly instead of submitting it again automatically.
+    raise RuntimeError("TRANSCRIPT_JOB_UNAVAILABLE")
 
 
 def _fetch_yt_transcript(video_id, personal_key):
@@ -138,6 +178,12 @@ def prepare_youtube(video_id, personal_key, owner_identity, old_title, uploads):
             raise ServiceError("Transcript quota exhausted.", 429, code=code) from None
         if code == "USER_KEY_INVALID":
             raise ServiceError("Supadata rejected your key.", 403, code=code) from None
+        if code == "TRANSCRIPT_UNAVAILABLE":
+            raise ServiceError("This video has no available transcript.", 422, code="youtube_no_transcript") from None
+        if code == "VIDEO_UNAVAILABLE":
+            raise ServiceError("The transcript provider could not access this video.", 422, code="youtube_video_unavailable") from None
+        if code == "TRANSCRIPT_JOB_UNAVAILABLE":
+            raise ServiceError("The transcript provider did not finish the request.", 422, code="youtube_transcript_incomplete") from None
         raise ServiceError("Transcript provider unavailable. Please retry.", 502,
                            code="youtube_provider_unavailable") from None
 

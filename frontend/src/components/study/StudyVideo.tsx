@@ -67,6 +67,7 @@ export function StudyVideo({ id, title, api, toast, onConcept, clearExplanations
   const [concepts, setConcepts] = useState<string[]>([]);
   const [keyOpen, setKeyOpen] = useState(false);
   const { busy, run } = useStudyAction(toast);
+  const playerParams = new URLSearchParams({ rel: '0', enablejsapi: '1', origin: location.origin });
 
   useEffect(() => {
     const controller = new AbortController();
@@ -97,7 +98,8 @@ export function StudyVideo({ id, title, api, toast, onConcept, clearExplanations
 
   return <>
     {id && <div className="yt-area"><div className="yt-embed">
-      <iframe id="yt-iframe" ref={iframe} src={playerOrigin + '/embed/' + id + '?rel=0&modestbranding=1&enablejsapi=1'}
+      <iframe id="yt-iframe" ref={iframe} src={playerOrigin + '/embed/' + id + '?' + playerParams}
+        referrerPolicy="strict-origin-when-cross-origin"
         title={title || 'YouTube video'} allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowFullScreen />
     </div></div>}
     <div className="transcript-area">
@@ -107,6 +109,8 @@ export function StudyVideo({ id, title, api, toast, onConcept, clearExplanations
         <button type="button" className={tab === 'concepts' ? 'tr-tab active' : 'tr-tab'} data-tr="concepts"
           aria-pressed={tab === 'concepts'} onClick={() => setTab('concepts')}><Lightbulb aria-hidden="true" />Key Concepts</button>
         <button type="button" className="tr-tab" onClick={() => setKeyOpen(true)}>Supadata key</button>
+        {id && <a className="tr-tab study-watch-link" href={playerOrigin + '/watch?v=' + id}
+          target="_blank" rel="noopener noreferrer">Watch on YouTube</a>}
       </div>
       <div className="tr-content" id="transcript-list">
         {tab === 'transcript' ? <>
