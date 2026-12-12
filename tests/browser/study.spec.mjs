@@ -469,6 +469,10 @@ test('Account forms preserve registration, profile editing, avatar recovery and 
   await page.getByLabel('Full Name').fill('Updated Learner');
   await page.getByRole('button', { name: 'Save changes' }).click();
   await expect(page.getByText('Profile updated successfully.')).toBeVisible();
+  await expect(page.locator('.pb-name')).toHaveText('Updated Learner');
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await expect(page.locator('.sidebar-user-name')).toHaveText('Updated Learner');
+  await page.setViewportSize({ width: 390, height: 844 });
 
   const file = page.locator('#avatar-file-input');
   const avatar = page.locator('.pb-avatar img');

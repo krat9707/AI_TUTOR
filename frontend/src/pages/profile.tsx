@@ -44,7 +44,7 @@ function Avatar({ src, label }: { src: string; label: string }) {
     style={{ width: '100%', height: '100%', objectFit: 'cover', borderRadius: 'inherit' }} />;
 }
 
-function Sidebar({ user, avatar, label }: { user: ProfileData; avatar: string; label: string }) {
+function Sidebar({ name, email, avatar, label }: { name: string; email: string; avatar: string; label: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useMessage<Message>(4500);
 
@@ -67,7 +67,7 @@ function Sidebar({ user, avatar, label }: { user: ProfileData; avatar: string; l
     <div className="sidebar-header"><a href="/" className="sidebar-logo">Axiom</a></div>
     <div className="sidebar-user">
       <div className="sidebar-avatar"><Avatar src={avatar} label={label} /></div>
-      <div><div className="sidebar-user-name">{user.name}</div><div className="sidebar-user-email">{user.email || 'Student'}</div></div>
+      <div><div className="sidebar-user-name">{name}</div><div className="sidebar-user-email">{email || 'Student'}</div></div>
     </div>
     <nav className="sidebar-nav" aria-label="Main navigation">
       {navigation.map(({ href, label, Icon }) => <a href={href} key={href}
@@ -142,6 +142,7 @@ function PasswordForm() {
 }
 
 function ProfilePage({ user }: { user: ProfileData }) {
+  const [displayName, setDisplayName] = useState(user.name);
   const [avatar, setAvatar] = useState(user.avatar);
   const [customAvatar, setCustomAvatar] = useState(user.customAvatar);
   const [preview, setPreview] = useState<File>();
@@ -200,6 +201,7 @@ function ProfilePage({ user }: { user: ProfileData }) {
     show(undefined);
     try {
       await saveAccount('update_profile', { full_name }, 'Something went wrong.');
+      if (full_name) setDisplayName(full_name);
       show({ kind: 'success', text: 'Profile updated successfully.' });
     } catch (error) {
       show({ kind: 'error', text: error instanceof Error ? error.message : 'Something went wrong.' });
@@ -215,7 +217,7 @@ function ProfilePage({ user }: { user: ProfileData }) {
   ] as const;
 
   return <>
-    <Sidebar user={user} avatar={image} label={imageLabel} />
+    <Sidebar name={displayName} email={user.email} avatar={image} label={imageLabel} />
     <main className="main">
       <header className="topbar">
         <span className="topbar-title">Profile &amp; Account</span><div className="tb-gap" />
@@ -225,7 +227,7 @@ function ProfilePage({ user }: { user: ProfileData }) {
         <div className="profile-banner" id="profile-banner">
           <div className="pb-avatar"><Avatar src={image} label={imageLabel} /></div>
           <div className="pb-info">
-            <div className="pb-name">{user.name}</div><div className="pb-email">{user.email}</div>
+            <div className="pb-name">{displayName}</div><div className="pb-email">{user.email}</div>
             <div className="pb-joined">Member since {user.joined}</div>
           </div>
         </div>
