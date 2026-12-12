@@ -27,6 +27,7 @@ from axiom import create_app
 from axiom.database import Database
 from axiom.storage import make_storage
 from axiom.worker import process_once
+from scripts.postgres_fixture import temporary_postgres
 
 
 def fixture_pdf():
@@ -126,6 +127,10 @@ def main():
         root = Path(stack.enter_context(TemporaryDirectory(prefix="axiom-browser-")))
         stack.enter_context(patch.dict(os.environ, {"PYTHON_DOTENV_DISABLED": "1", "AXIOM_S3_BUCKET": "",
                                                    "GROQ_API_KEY": "fixture-only"}))
+        database_url = f"sqlite:///{root / 'fixture.db'}"
+        if os.getenv("AXIOM_BROWSER_POSTGRES") == "1":
+            _, url = stack.enter_context(temporary_postgres())
+            database_url = str(url)
         stack.enter_context(patch.object(socket.socket, "connect", deny_network))
         stack.enter_context(patch.object(socket.socket, "connect_ex", deny_network))
         stack.enter_context(patch("axiom.ai.retrieval.embedding_models", return_value={}))
@@ -155,7 +160,7 @@ def main():
         app = create_app({
             "TESTING": True, "AXIOM_ENV": "test", "SECRET_KEY": secrets.token_hex(32),
             "AXIOM_TRUSTED_HOSTS": ("127.0.0.1:5057",), "UPLOAD_FOLDER": uploads,
-            "DATABASE_URL": f"sqlite:///{root / 'fixture.db'}",
+            "DATABASE_URL": database_url,
             "AVATAR_FOLDER": str(avatars),
             **storage_config,
         })

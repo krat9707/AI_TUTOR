@@ -13,7 +13,7 @@ from .ai.providers import available_models, get_preferred_model
 from .config import ROOT
 from .frontend import FrontendUnavailable, frontend_entry
 from .markdown import render_session_markdown
-from .models import Interaction, StudySession
+from .models import Interaction
 from .security import csrf_token
 from .services import accounts, history as study_history, sessions, youtube
 from .services.errors import ServiceError
@@ -43,9 +43,6 @@ def register_pages(app, database, cookies):
                 return operation(db, user)
             except ServiceError as error:
                 return cookies.save(login, PlainTextResponse(error.message, status_code=error.status))
-
-    def session_list(db, account_id):
-        return select(StudySession).where(StudySession.user_id == account_id).order_by(StudySession.created_at.desc())
 
     def render_account(request, login, page, **context):
         try:
@@ -200,9 +197,6 @@ def register_pages(app, database, cookies):
         login = cookies.open(request.cookies.get(cookies.name))
 
         def view(db, user):
-            if not app.state.config["AXIOM_REACT_HISTORY"]:
-                return render(request, login, "history.html", user=user,
-                              sessions=db.scalars(session_list(db, user.id)).all())
             try:
                 entry = frontend_entry("src/pages/history.tsx")
             except FrontendUnavailable:
@@ -210,7 +204,7 @@ def register_pages(app, database, cookies):
                     "History is temporarily unavailable. The frontend build is missing.",
                     status_code=503,
                 ))
-            return render(request, login, "history_react.html", entry=entry,
+            return render(request, login, "history.html", entry=entry,
                           history=study_history.page_data(db, user))
 
         return logged_in(request, login, view)

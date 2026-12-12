@@ -1,28 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
 import { expect, test } from '@playwright/test';
 
-const packages = new URL('./node_modules/', import.meta.url);
-const scripts = new Map([
-  ['https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js', 'gsap/dist/gsap.min.js'],
-  ['https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/CustomEase.min.js', 'gsap/dist/CustomEase.min.js'],
-  ['https://cdnjs.cloudflare.com/ajax/libs/marked/9.1.6/marked.min.js', 'marked/marked.min.js'],
-  ['https://unpkg.com/lucide@latest/dist/umd/lucide.min.js', 'lucide/dist/umd/lucide.min.js'],
-  ['https://cdn.jsdelivr.net/npm/lucide@latest/dist/umd/lucide.min.js', 'lucide/dist/umd/lucide.min.js'],
-]);
-
 test.beforeEach(async ({ context, baseURL }) => {
-  await context.route('**/*', route => {
-    const url = route.request().url();
-    if (new URL(url).origin === baseURL) return route.continue();
-
-    const packagePath = scripts.get(url);
-    if (!packagePath) return route.abort();
-    return route.fulfill({
-      path: fileURLToPath(new URL(packagePath, packages)),
-      headers: { 'access-control-allow-origin': '*' },
-    });
-  });
+  await context.route(url => url.origin !== baseURL, route => route.abort());
 });
 
 async function register(page) {
@@ -44,6 +24,24 @@ async function createSession(page, headers, topic, contentType) {
   });
   await expect(response).toBeOK();
   return (await response.json()).sid;
+}
+
+function fixtureWave() {
+  const pcmLength = 16000 * 8;
+  const wave = Buffer.alloc(44 + pcmLength);
+  wave.write('RIFF', 0);
+  wave.writeUInt32LE(wave.length - 8, 4);
+  wave.write('WAVEfmt ', 8);
+  wave.writeUInt32LE(16, 16);
+  wave.writeUInt16LE(1, 20);
+  wave.writeUInt16LE(1, 22);
+  wave.writeUInt32LE(8000, 24);
+  wave.writeUInt32LE(16000, 28);
+  wave.writeUInt16LE(2, 32);
+  wave.writeUInt16LE(16, 34);
+  wave.write('data', 36);
+  wave.writeUInt32LE(pcmLength, 40);
+  return wave;
 }
 
 async function selectPassage(locator, text) {
@@ -256,8 +254,7 @@ test('History redirects anonymous visitors and links an empty library to the das
   await expect(page).toHaveURL('/dashboard');
 });
 
-test('React History supports mobile navigation and confirms permanent deletion', async ({ page }) => {
-  test.skip(process.env.AXIOM_REACT_HISTORY !== '1', 'React History rollout');
+test('History supports mobile navigation and confirms permanent deletion', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 740 });
   await page.emulateMedia({ reducedMotion: 'reduce' });
   const errors = [];
@@ -317,6 +314,98 @@ test('React History supports mobile navigation and confirms permanent deletion',
   await page.goto('/history');
   await expect(page).toHaveURL('/login');
   expect(errors).toEqual([]);
+});
+
+test('One learner creates, studies, and reopens all six modes through Dashboard and History', async ({ page }) => {
+  test.setTimeout(60_000);
+  await register(page);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const pdf = await page.request.get('/_fixtures/lecture.pdf');
+  await expect(pdf).toBeOK();
+  const fixtures = [
+    { mode: 'topic', source: 'Study a topic', title: 'Revision geometry' },
+    { mode: 'text', source: 'Paste text', title: 'Revision handout', content: 'Rearrange the equation to isolate the variable.' },
+    { mode: 'pdf', source: 'Upload file', title: 'Revision workbook',
+      file: { name: 'workbook.pdf', mimeType: 'application/pdf', buffer: await pdf.body() } },
+    { mode: 'audio', source: 'Audio', title: 'Revision recording',
+      file: { name: 'recording.wav', mimeType: 'audio/wav', buffer: fixtureWave() } },
+    { mode: 'youtube', source: 'YouTube', title: 'Fixture lecture' },
+  ];
+  const savedSpaces = [];
+
+  function openTool(mode, name) {
+    return mode === 'topic' || mode === 'youtube' ?
+      page.getByRole('tab', { name, exact: true }).click() :
+      page.getByRole('button', { name: new RegExp('^' + name + ' ') }).click();
+  }
+
+  for (const fixture of fixtures) {
+    const { mode, source, title, file, content } = fixture;
+    await test.step('Create and save ' + mode, async () => {
+      await page.goto('/dashboard');
+      await page.getByRole('button', { name: source, exact: true }).click();
+      const dialog = page.getByRole('dialog', { name: source });
+      if (file) await dialog.getByLabel(mode === 'audio' ? 'Audio file' : 'Document file').setInputFiles(file);
+      if (content) await dialog.getByLabel('Content', { exact: true }).fill(content);
+      if (mode === 'youtube') await dialog.getByLabel('YouTube URL').fill('https://youtu.be/dQw4w9WgXcQ');
+      else await dialog.getByLabel(mode === 'topic' ? 'Topic' : 'Title', { exact: true }).fill(title);
+      await dialog.getByRole('button', { name: mode === 'audio' ? 'Transcribe & study' : 'Start learning' }).click();
+      await expect(page).toHaveURL(/\/session\/[\w-]+$/);
+
+      // The YouTube route can open while its source job is still importing.
+      if (mode === 'youtube') {
+        await expect(page.locator('#transcript-list')).toContainText('An equation balances both sides.');
+      }
+      await openTool(mode, 'Summary');
+      await page.getByRole('button', { name: 'Generate Summary' }).click();
+      await expect(page.locator('#summary-content strong, #summary-output strong')).toHaveText('equal');
+      if (mode !== 'topic' && mode !== 'youtube') await page.getByRole('tab', { name: 'Learn' }).click();
+      await openTool(mode, 'Notes');
+      const note = 'Saved for ' + title;
+      await page.getByRole('textbox', { name: 'Study notes' }).fill(note);
+      const save = page.waitForResponse(response => response.url().endsWith('/save_notes'));
+      await page.getByRole('button', { name: 'Save Notes', exact: true }).click();
+      expect((await save).ok()).toBe(true);
+      savedSpaces.push({ ...fixture, path: new URL(page.url()).pathname, note });
+    });
+  }
+
+  const question = 'How do I check the solution to an equation?';
+  await page.goto('/dashboard');
+  await page.getByLabel('Ask Axiom').fill(question);
+  await page.getByLabel('Ask Axiom').press('Enter');
+  await expect(page).toHaveURL(/\/chat\/[\w-]+$/);
+  await expect(page.getByText('inverse operations', { exact: true })).toBeVisible();
+  const chat = new URL(page.url()).pathname;
+  const history = page.locator('#history-root');
+  await page.goto('/history');
+  await expect(history.locator('#stat-total')).toHaveText('6');
+  const titles = [...fixtures.map(({ title }) => title), question].reverse();
+  await expect(history.locator('.s-topic')).toHaveText(titles);
+  await history.getByRole('link', { name: new RegExp(question.slice(0, -1)) }).click();
+  await expect(page).toHaveURL(chat);
+  await expect(page.getByText(question, { exact: true }).last()).toBeVisible();
+  await expect(page.getByText('inverse operations', { exact: true })).toBeVisible();
+
+  for (const { mode, title, path, content, note } of savedSpaces) {
+    await test.step('Reopen ' + mode, async () => {
+      await page.goto('/history');
+      await history.locator('a[href="' + path + '"]').filter({ hasText: title }).click();
+      await expect(page).toHaveURL(path);
+      if (mode === 'text') await expect(page.locator('#reader-body')).toContainText(content);
+      if (mode === 'pdf') await expect(page.locator('#total-pages')).toHaveText('2');
+      if (mode === 'audio') {
+        await expect(page.locator('#session-audio')).toBeAttached();
+        await expect(page.locator('#reader-body')).toContainText('Sound waves travel through a medium.');
+      }
+      if (mode === 'youtube') await expect(page.locator('#transcript-list')).toContainText('An equation balances both sides.');
+      await openTool(mode, 'Summary');
+      await expect(page.locator('#summary-content strong, #summary-output strong')).toHaveText('equal');
+      if (mode !== 'topic' && mode !== 'youtube') await page.getByRole('tab', { name: 'Learn' }).click();
+      await openTool(mode, 'Notes');
+      await expect(page.getByRole('textbox', { name: 'Study notes' })).toHaveValue(note);
+    });
+  }
 });
 
 test('PDF upload survives reopen with correctly placed highlights and OCR fallback', async ({ context, page }) => {
@@ -507,23 +596,9 @@ test('Scanned PDF reopens OCR highlights, notes, and chat and supports chapters 
 test('Audio and YouTube material reopen with the player, transcript, and saved summary', async ({ page }) => {
   const headers = await register(page);
   const videoSid = await createSession(page, headers, 'Equations lecture', 'youtube');
-  const pcmLength = 16000 * 8;
-  const wave = Buffer.alloc(44 + pcmLength);
-  wave.write('RIFF', 0);
-  wave.writeUInt32LE(wave.length - 8, 4);
-  wave.write('WAVEfmt ', 8);
-  wave.writeUInt32LE(16, 16);
-  wave.writeUInt16LE(1, 20);
-  wave.writeUInt16LE(1, 22);
-  wave.writeUInt32LE(8000, 24);
-  wave.writeUInt32LE(16000, 28);
-  wave.writeUInt16LE(2, 32);
-  wave.writeUInt16LE(16, 34);
-  wave.write('data', 36);
-  wave.writeUInt32LE(pcmLength, 40);
   await page.goto('/dashboard');
   await page.getByRole('button', {name: 'Audio', exact: true}).click();
-  await page.getByLabel('Audio file').setInputFiles({ name: 'lecture.wav', mimeType: 'audio/wav', buffer: wave });
+  await page.getByLabel('Audio file').setInputFiles({ name: 'lecture.wav', mimeType: 'audio/wav', buffer: fixtureWave() });
   await page.getByLabel('Title', {exact: true}).fill('Sound waves');
   const receipt = page.waitForResponse(response => response.url().endsWith('/upload_audio'));
   await page.getByRole('button', {name: 'Transcribe & study'}).click();
@@ -666,7 +741,6 @@ test('Dashboard validates sources and retries a failed text upload in one space'
   await page.getByRole('button', { name: 'Start recording' }).click();
   await expect(page.getByRole('alert')).toContainText('Microphone unavailable');
   await page.keyboard.press('Escape');
-  await page.route('**/CustomEase.min.js', route => route.abort());
   await page.getByRole('button', { name: 'Paste text' }).click();
   await page.getByLabel('Content', { exact: true }).fill('The speed of sound varies by medium.');
   await page.route('**/upload_doc', route => route.fulfill({ status: 503, json: { error: 'Try again' } }), { times: 1 });

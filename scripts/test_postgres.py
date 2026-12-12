@@ -7,20 +7,18 @@ Run `poetry run python scripts/test_postgres.py` from the project directory.
 import asyncio
 import os
 import socket
-import subprocess
 import sys
 import unittest
 from datetime import timedelta
 from io import BytesIO
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from threading import Event
 from unittest.mock import patch
 from uuid import uuid4
 
 import httpx
 from fastapi.testclient import TestClient
-from sqlalchemy import URL, select
+from sqlalchemy import select
 from werkzeug.security import generate_password_hash
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -34,14 +32,14 @@ from axiom.models import IngestionJob, Interaction, StudySession, User, utc_now
 from axiom.services import history, jobs
 from axiom.storage import LocalObjectStore, SourceSpool
 from axiom.worker import process_once
+from scripts.postgres_fixture import temporary_postgres
 
 
 class PostgresTests(unittest.TestCase):
-    def __init__(self, method, directory):
+    def __init__(self, method, directory, url):
         super().__init__(method)
         self.directory = directory
-        self.url = URL.create("postgresql+psycopg", username="axiom_fixture", database="postgres",
-                              query={"host": str(directory), "port": "5432"})
+        self.url = url
 
     def test_transfer_and_reopen(self):
         source_path = self.directory / "source.db"
@@ -263,30 +261,18 @@ class PostgresTests(unittest.TestCase):
 
 
 def main():
-    # libpq must not inherit a production host, service or connection option.
-    environment = {key: value for key, value in os.environ.items() if not key.startswith(("PG", "AXIOM_S3_"))}
+    environment = {key: value for key, value in os.environ.items() if not key.startswith("AXIOM_S3_")}
     environment["PYTHON_DOTENV_DISABLED"] = "1"
-    with patch.dict(os.environ, environment, clear=True), TemporaryDirectory(prefix="axiom-pg-", dir="/tmp") as tmp:
-        directory = Path(tmp)
-        data = directory / "data"
-        subprocess.run(["initdb", "-D", data, "-U", "axiom_fixture", "--auth=trust",
-                        "--encoding=UTF8", "--no-locale", "--no-sync"],
-                       check=True, stdout=subprocess.DEVNULL)
-        with (data / "postgresql.conf").open("a") as config:
-            config.write(f"\nlisten_addresses = ''\nunix_socket_directories = '{directory}'\nport = 5432\n")
-        control = ["pg_ctl", "-D", data, "-w"]
-        subprocess.run([*control, "-l", directory / "postgres.log", "start"], check=True)
-        try:
-            with (
-                patch.object(socket.socket, "connect", side_effect=AssertionError("Unexpected network connection")),
-                patch.object(socket.socket, "connect_ex", side_effect=AssertionError("Unexpected network connection")),
-            ):
-                suite = unittest.TestSuite(PostgresTests(method, directory)
-                                           for method in unittest.defaultTestLoader.getTestCaseNames(PostgresTests))
-                result = unittest.TextTestRunner(verbosity=2).run(suite)
-            return not result.wasSuccessful()
-        finally:
-            subprocess.run([*control, "-m", "fast", "stop"], check=True)
+    with (
+        patch.dict(os.environ, environment, clear=True),
+        temporary_postgres() as (directory, url),
+        patch.object(socket.socket, "connect", side_effect=AssertionError("Unexpected network connection")),
+        patch.object(socket.socket, "connect_ex", side_effect=AssertionError("Unexpected network connection")),
+    ):
+        suite = unittest.TestSuite(PostgresTests(method, directory, url)
+                                   for method in unittest.defaultTestLoader.getTestCaseNames(PostgresTests))
+        result = unittest.TextTestRunner(verbosity=2).run(suite)
+        return not result.wasSuccessful()
 
 
 if __name__ == "__main__":

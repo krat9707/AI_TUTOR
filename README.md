@@ -75,19 +75,9 @@ FastAPI handles the web application, including pages, static assets, Google sign
 
 ## Dashboard and History
 
-Dashboard uses React by default. Start a chat, study a topic, paste text, import a YouTube video, upload a PDF or text file, or record or upload audio. Recent spaces shows the ten newest sessions. Open the account menu for Profile and sign-out.
+Dashboard and History use React. Start a chat, study a topic, paste text, import a YouTube video, upload a PDF or text file, or record or upload audio. Recent spaces shows the ten newest sessions. History lists all six study modes and supports search, filters, and space deletion. Open the account menu for Profile and sign-out.
 
-Rebuild with `npm --prefix frontend run build` after frontend edits and restart the web server. Ship the whole `static/frontend/` directory including the hidden `.vite/manifest.json` with each release.
-
-### React History preview
-
-Opt into React at `/history` when starting Axiom.
-
-```sh
-AXIOM_REACT_HISTORY=1 poetry run python run.py
-```
-
-FastAPI serves the generated assets from `static/frontend/`. Restart Axiom after rebuilding or changing the flag. Set `AXIOM_REACT_HISTORY=0` to switch back to the previous History page with the same saved spaces.
+Rebuild with `npm --prefix frontend run build` after frontend edits and restart the web server. Ship the whole `static/frontend/` directory including the hidden `.vite/manifest.json` with each release. For a rollback, redeploy the previous application and its matching frontend build together. The History cutover uses the existing account and session data.
 
 ## Tests
 
@@ -98,7 +88,7 @@ node --test tests/test_ingestion_client.mjs
 
 Install `poetry install -E s3 --with storage-test` to include the isolated S3 integration tests. They verify separate web and worker directories, owner-only ranged media reads, publication retries, and the media copy command.
 
-The browser tests verify History filters and account isolation across all six session modes. They cover PDF processing, saved highlights, and the OCR text fallback. They also reopen audio and YouTube material, verify saved summaries, and resume a quota-limited YouTube import from History. The suite uses a temporary SQLite database and runs on Chromium, Firefox, and WebKit.
+The browser tests create all six session modes from Dashboard and reopen saved work from History. They also cover account isolation, mobile navigation, reduced motion, deletion, PDF highlights and OCR, audio playback, and YouTube import recovery. The default suite uses a disposable SQLite database and local files and runs on Chromium, Firefox, and WebKit.
 
 ```sh
 npm --prefix tests/browser ci --omit=optional --ignore-scripts
@@ -106,7 +96,12 @@ npm --prefix tests/browser exec -- playwright install --only-shell chromium fire
 npm --prefix tests/browser test
 ```
 
-After building the frontend, run `AXIOM_REACT_HISTORY=1 npm --prefix tests/browser test` to exercise the React version, including mobile navigation, reduced motion, and space deletion. Add `AXIOM_BROWSER_S3=1` with the storage test dependencies to exercise the same workflows against the S3 emulator.
+Run the same browser suite against a disposable PostgreSQL cluster and an S3 emulator with the PostgreSQL utilities on your PATH.
+
+```sh
+poetry install -E postgres -E s3 --with storage-test
+AXIOM_BROWSER_POSTGRES=1 AXIOM_BROWSER_S3=1 npm --prefix tests/browser test
+```
 
 ### HTTP security configuration
 
