@@ -2,6 +2,7 @@
 
 from contextlib import aclosing, asynccontextmanager
 import json
+from pathlib import Path
 
 from anyio import CapacityLimiter, to_thread
 from fastapi import FastAPI, Request
@@ -78,6 +79,7 @@ def create_asgi_app(config=None):
     max_body_size = config["MAX_CONTENT_LENGTH"]
     uploads = config["UPLOAD_FOLDER"]
     avatars = config["AVATAR_FOLDER"]
+    Path(avatars).mkdir(parents=True, exist_ok=True)
     tutor_limiter = CapacityLimiter(config["AXIOM_TUTOR_CONCURRENCY"])
     media_limiter = CapacityLimiter(4)
     cookies = SessionCookies(config["SECRET_KEY"], secure=production)
@@ -432,5 +434,6 @@ def create_asgi_app(config=None):
         app.add_api_route(route.path, tutor_view(route), methods=methods, name=route.endpoint)
 
     register_pages(app, database, cookies)
+    app.mount("/static/avatars", StaticFiles(directory=avatars), name="avatars")
     app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
     return app

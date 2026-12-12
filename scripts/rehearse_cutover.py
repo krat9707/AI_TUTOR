@@ -21,8 +21,6 @@ import boto3
 from httpx import Cookies
 from moto import mock_aws
 from pypdf import PdfWriter
-from starlette.routing import Mount
-from starlette.staticfiles import StaticFiles
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
@@ -103,14 +101,12 @@ class CutoverRehearsal(unittest.TestCase):
 
     @contextmanager
     def web(self, url, uploads, avatars, bucket=None):
-        avatars.mkdir(parents=True, exist_ok=True)
         app = create_app({
             "AXIOM_ENV": "development", "TESTING": False, "SECRET_KEY": SECRET,
             "DATABASE_URL": str(url), "AXIOM_TRUSTED_HOSTS": ("testserver",),
             "UPLOAD_FOLDER": str(uploads), "AVATAR_FOLDER": str(avatars),
             "AXIOM_S3_BUCKET": "", **(bucket or {}),
         })
-        app.router.routes.insert(0, Mount("/static/avatars", app=StaticFiles(directory=avatars)))
         with CSRFClient(app, follow_redirects=False) as client:
             self.assertEqual(client.get("/health/ready").status_code, 200)
             yield client

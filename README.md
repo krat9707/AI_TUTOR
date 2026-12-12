@@ -141,7 +141,7 @@ To archive bucket media or prepare local media fallback, point the command at th
 poetry run python -m axiom.storage_transfer --restore-to /path/to/private/media
 ```
 
-Both directions verify referenced PDF and audio files, OCR figures, and active job inputs. They check size and SHA-256, refuse mismatched existing objects, and can resume a partial copy. Back up profile avatars separately from `static/avatars/`. Embedding caches can be rebuilt. Cleanup covers terminal staged inputs and replaced or cleared media. Orphans from crashes or failed deletes still need a reconciliation policy.
+Both directions verify referenced PDF and audio files, OCR figures, and active job inputs. They check size and SHA-256, refuse mismatched existing objects, and can resume a partial copy. Back up the profile avatar directory separately. It defaults to `static/avatars/` outside the container and can be set with `AXIOM_AVATAR_DIR`. Embedding caches can be rebuilt. Cleanup covers terminal staged inputs and replaced or cleared media. Orphans from crashes or failed deletes still need a reconciliation policy.
 
 ### Database and media cutover procedure
 
@@ -157,6 +157,22 @@ poetry install -E postgres -E s3 --with storage-test
 poetry run python scripts/rehearse_cutover.py
 ```
 
-The rehearsal creates a temporary PostgreSQL cluster and uses an in-process S3 emulator with synthetic learner data. It tests rollback before writes, restore of work saved after cutover, and recovery after an interrupted worker's lease expires. Hosted PostgreSQL TLS, production ingress, and access to a real private bucket remain staging checks.
+The rehearsal creates a temporary PostgreSQL cluster and uses an in-process S3 emulator with synthetic learner data. It tests rollback before writes, restore of work saved after cutover, and recovery after an interrupted worker's lease expires.
+
+### Staging deployment
+
+Build an image from the release commit with `docker build -t axiom:staging .`. The image includes the locked backend, Vite manifest and assets, and local PDF.js files. It uses an unprivileged user and omits local environment files, uploads, and avatars. Use the same image for the web service, ingestion worker, and migration job. [Docker multi-stage builds](https://docs.docker.com/build/building/multi-stage/)
+
+1. Provision a staging-only PostgreSQL database, private bucket and prefix, and HTTPS hostname. Inject the staging `DATABASE_URL`, stable `SECRET_KEY`, `AXIOM_TRUSTED_HOSTS`, and S3 settings into the deployment. Use `sslmode=verify-full` and mount the database CA bundle for `sslrootcert` when the provider requires one. Mount persistent avatar storage at `/var/lib/axiom/avatars` on every web replica, writable by UID `10001`. Keep the upload directories local to each replica when using a shared bucket. [PostgreSQL client certificate verification](https://www.postgresql.org/docs/current/libpq-ssl.html)
+2. Run `python -m axiom.migrations upgrade` once as a release job. Start the web service with the image's default command on port `8000` and start the separate worker with `python -m axiom.worker`. Use `/health/live` for web liveness and `/health/ready` for database readiness. Configure the proxy and its probes to preserve the allowed staging `Host`. Terminate TLS at the ingress, redirect public HTTP to HTTPS, and limit `FORWARDED_ALLOW_IPS` to the ingress addresses when accepting proxy headers. [Uvicorn proxy settings](https://uvicorn.dev/deployment/)
+3. If staging uses Google sign-in, inject the staging OAuth client ID and secret and register the exact HTTPS `/auth/google/callback` URI in the Google console. Use a designated staging test account for the browser sign-in. [Google OAuth redirect URIs](https://developers.google.com/identity/protocols/oauth2/web-server)
+4. Run the read-only ingress check after deployment. Include `--google` for OAuth and `--http-redirect-from` when public HTTP is available. Then roll through the six study modes with a synthetic account, reopen its work, verify PDF and audio playback from the private bucket, and confirm that a second account cannot access the media. Verify the worker consumes queued uploads with its own workload identity. Run the [cutover procedure](#database-and-media-cutover-procedure) on representative synthetic data and record the backup and restore duration.
+
+```sh
+poetry run python scripts/verify_staging.py https://staging.example.com \
+  --http-redirect-from http://staging.example.com --google
+```
+
+The verifier checks HTTPS certificate validation, liveness and database readiness, the login script, HSTS, private caching and session cookies, and the Google redirect and cancellation when requested. Complete Google consent and sign-in in a browser to verify the provider exchange. The local companion `poetry run python scripts/test_staging.py` exercises production mode on loopback with real HTTPS and PostgreSQL certificate verification after the frontend is built. It requires `openssl`, `initdb`, and `pg_ctl` on `PATH` and the PostgreSQL extra installed.
 
 Liveness: `/health/live`; database readiness: `/health/ready`. These do not measure worker availability or provider health. Do not deploy this interim implementation as a production-ready release.

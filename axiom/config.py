@@ -30,7 +30,7 @@ def settings(overrides=None):
         "DB_POOL_TIMEOUT": int(os.getenv("DB_POOL_TIMEOUT", "15")),
         "AXIOM_TUTOR_CONCURRENCY": int(os.getenv("AXIOM_TUTOR_CONCURRENCY", "8")),
         "UPLOAD_FOLDER": os.getenv("AXIOM_UPLOAD_DIR") or str(ROOT / "uploads"),
-        "AVATAR_FOLDER": str(ROOT / "static" / "avatars"),
+        "AVATAR_FOLDER": os.getenv("AXIOM_AVATAR_DIR") or str(ROOT / "static" / "avatars"),
         "MAX_CONTENT_LENGTH": 32 * 1024 * 1024,
         "TESTING": False,
         **storage_options(),

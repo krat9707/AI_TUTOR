@@ -37,7 +37,12 @@ Ship an industry-grade AI tutor with a documented architecture, tested learner w
 
 - `scripts/rehearse_cutover.py` runs in CI against disposable PostgreSQL and an S3 emulator. It reopens all six modes with a migrated account and existing login cookie, verifies ownership and saved work, and checks private media including PDF and audio range responses. It switches back to the SQLite snapshot before accepting new learner writes.
 - The PostgreSQL restore into a fresh database and bucket retains a note and recording saved after cutover. Local media fallback recovers an interrupted upload from its archived input once its lease expires. The original claim cannot publish after recovery.
-- The next cutover release checks are staging ingress and OAuth, hosted PostgreSQL with `sslmode=verify-full`, scoped access against a real private bucket, and a timed restore against representative data volume.
+
+## Staging deployment evidence
+
+- The same container image packages the ASGI web process, ingestion worker, migration CLI, and frontend. CI includes an image build and runtime check. The staging runbook covers process startup, health probes, ingress, and persistent avatar storage.
+- The loopback staging test uses the production app settings with real HTTPS and PostgreSQL certificate verification. It checks the anonymous ingress flow, Google authorization redirect and cancellation, and avatar persistence across restart.
+- The remaining staging gates are deploying to a designated environment, signing in with a real test OAuth client, using hosted PostgreSQL over verified TLS, verifying a real bucket with scoped workload access, and timing backup and restore against representative data volume.
 
 ## Working agreement
 

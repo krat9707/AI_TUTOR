@@ -17,8 +17,6 @@ from fastapi.responses import Response
 from pypdf import PdfReader, PdfWriter
 from pypdf.errors import PdfReadError
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
-from starlette.routing import Mount
-from starlette.staticfiles import StaticFiles
 import uvicorn
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -162,7 +160,6 @@ def main():
                                   ])))
         uploads = str(root / "uploads")
         avatars = root / "avatars"
-        avatars.mkdir()
         storage_config = fixture_storage(stack)
         app = create_app({
             "TESTING": True, "AXIOM_ENV": "test", "SECRET_KEY": secrets.token_hex(32),
@@ -171,7 +168,6 @@ def main():
             "AVATAR_FOLDER": str(avatars),
             **storage_config,
         })
-        app.router.routes.insert(0, Mount("/static/avatars", app=StaticFiles(directory=avatars)))
         app.add_api_route("/_fixtures/lecture.pdf", fixture_pdf)
         app.add_api_route("/_fixtures/scanned.pdf", fixture_scanned_pdf)
         web_database = app.state.database
