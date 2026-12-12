@@ -27,7 +27,6 @@ body {
   font-family: var(--font);
   background: var(--g8);
   color: var(--black);
-  display: flex;
   min-height: 100vh;
   -webkit-font-smoothing: antialiased;
 }
@@ -124,6 +123,7 @@ body {
 /* ── MAIN ────────────────────────────────────────────────── */
 .main {
   flex: 1;
+  min-width: 0;
   height: 100vh;
   overflow-y: auto;
   display: flex;
@@ -444,7 +444,10 @@ body {
 }
 .btn-choose-photo:hover { background: var(--g6); border-color: rgba(0,0,0,.15); }
 
-#profile-root { display: contents; }
+#profile-root {
+  display: flex;
+  width: 100%;
+}
 
 @media (prefers-reduced-motion: no-preference) {
   .topbar { animation: profile-topbar .3s ease-out both; }

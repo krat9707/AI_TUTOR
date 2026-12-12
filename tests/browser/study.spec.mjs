@@ -510,6 +510,12 @@ test('Account forms preserve registration, profile editing, avatar recovery and 
   await page.reload();
   await expect(page.getByLabel('Full Name')).toHaveValue('Updated Learner');
   await expect(avatar).toHaveAttribute('src', uploadedAvatar);
+  await expect(page.locator('.profile-banner')).toBeInViewport();
+  const sidebar = await page.locator('.sidebar').boundingBox();
+  const main = await page.getByRole('main').boundingBox();
+  expect(main.y).toBe(sidebar.y);
+  expect(main.x).toBe(sidebar.x + sidebar.width);
+  await expect(page.locator('link[rel="stylesheet"][href^="/static/frontend/assets/profile-"]')).toHaveCount(1);
   await page.getByRole('button', { name: 'Sign out' }).click();
   await expect(page).toHaveURL('/');
   await page.goto('/profile');

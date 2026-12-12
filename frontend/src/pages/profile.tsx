@@ -3,6 +3,7 @@ import { Check, Clock, House, LayoutDashboard, Lock, LogOut, Pencil, ShieldCheck
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { requestMutation } from '../api/client';
+import '../styles/profile.css';
 
 type ProfileData = {
   name: string;
