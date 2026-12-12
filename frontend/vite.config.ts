@@ -10,6 +10,7 @@ export default defineConfig({
       input: [
         'src/pages/history.tsx', 'src/pages/dashboard.tsx',
         'src/pages/landing.ts', 'src/pages/auth.tsx', 'src/pages/profile.tsx',
+        'src/pages/chat.tsx',
       ],
     },
   },

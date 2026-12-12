@@ -1,5 +1,6 @@
 """Serve the real Axiom app and worker with disposable browser-test data."""
 
+import json
 import os
 import secrets
 import signal
@@ -91,6 +92,16 @@ def main():
         stack.enter_context(patch("axiom.services.youtube._fetch_title", return_value="Fixture lecture"))
         stack.enter_context(patch("axiom.ai.assistant.StudyAssistantHandler.summarize_content",
                                   return_value="## Main idea\n\nKeep both sides **equal**."))
+        stack.enter_context(patch("axiom.ai.assistant.StudyAssistantHandler.get_tutoring",
+                                  return_value="Use **inverse operations**."))
+        stack.enter_context(patch("axiom.ai.assistant.StudyAssistantHandler.generate_quiz",
+                                  return_value=json.dumps([
+                                      {"question": "Which operation undoes addition?",
+                                       "options": ["Subtraction", "Multiplication"], "answer": 0,
+                                       "explanation": "They are inverse operations."},
+                                      {"question": "What is 2 + 2?", "options": ["3", "4"],
+                                       "correct_answer": "B.", "explanation": "Two pairs make four."},
+                                  ])))
         uploads = str(root / "uploads")
         avatars = root / "avatars"
         avatars.mkdir()

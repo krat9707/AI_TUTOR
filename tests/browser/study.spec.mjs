@@ -519,3 +519,97 @@ test('Account forms preserve registration, profile editing, avatar recovery and 
   await loginPassword.press('Enter');
   await expect(page).toHaveURL('/dashboard');
 });
+
+test('Standalone chat keeps a pending reply in its original thread and reopens saved Markdown', async ({ page }) => {
+  const headers = await register(page);
+  const sid = await createSession(page, headers, 'Inverse operations', 'chat');
+  const session = '/api/session/' + sid;
+  const oldThread = session + '/thread/legacy-fixture';
+  await expect(await page.request.post(oldThread + '/chat', {
+    headers, data: { message: 'Show me a worked example' },
+  })).toBeOK();
+
+  await page.goto('/chat/' + sid);
+  const threads = page.getByRole('navigation', { name: 'Chat threads' });
+  const saved = threads.getByRole('button', { name: 'Show me a worked example', exact: true });
+  await expect(saved).toHaveAttribute('aria-current', 'true');
+  const chat = page.getByRole('main');
+  await expect(chat.locator('.bubble-ai strong')).toHaveText('inverse operations');
+
+  await threads.getByRole('button', { name: 'New chat' }).click();
+  await expect(threads.getByRole('button', { name: 'New Chat', exact: true })).toHaveAttribute('aria-current', 'true');
+  const composer = chat.getByRole('textbox', { name: 'Learn anything' });
+  await composer.fill('One line');
+  await composer.press('Shift+Enter');
+  await composer.pressSequentially('Second line');
+  await expect(composer).toHaveValue('One line\nSecond line');
+
+  let releaseReply;
+  const replyGate = new Promise(resolve => { releaseReply = resolve; });
+  await page.route('**/thread/*/chat', async route => {
+    await replyGate;
+    await route.continue();
+  }, { times: 1 });
+  const submitted = page.waitForRequest(request => request.url().endsWith('/chat') && request.method() === 'POST');
+  try {
+    await composer.press('Enter');
+    const request = await submitted;
+    expect(request.postDataJSON().message).toBe('One line\nSecond line');
+    await expect(threads.getByRole('button', { name: 'Close New Chat' })).toBeDisabled();
+    await saved.click();
+    await expect(chat.getByText('Show me a worked example')).toBeVisible();
+    const response = page.waitForResponse(result => result.url() === request.url());
+    releaseReply();
+    expect((await response).status()).toBe(200);
+    const completed = threads.getByRole('button', { name: 'One line Second line', exact: true });
+    await expect(completed).toBeVisible();
+    await expect(saved).toHaveAttribute('aria-current', 'true');
+    await expect(chat.locator('.bubble-ai')).toHaveCount(1);
+    await completed.click();
+    await expect(chat.locator('.bubble-ai strong')).toHaveText('inverse operations');
+
+    await page.reload();
+    await expect(chat.locator('.bubble-ai strong')).toHaveText('inverse operations');
+    const close = threads.getByRole('button', { name: 'Close One line Second line', exact: true });
+    await page.route('**/thread/*/delete', route => route.fulfill({
+      status: 503, json: { ok: false, error: 'Unavailable' },
+    }), { times: 1 });
+    await close.click();
+    await expect(page.getByText('Delete failed', { exact: true })).toBeVisible();
+    await expect(close).toBeEnabled();
+    await close.click();
+    await expect(page.getByText('Chat deleted', { exact: true })).toBeVisible();
+    const { threads: stored } = await (await page.request.get(session + '/threads')).json();
+    expect(stored.map(thread => thread.name)).toEqual(['Show me a worked example']);
+  } finally {
+    releaseReply();
+  }
+});
+
+test('Standalone chat quizzes support explanation, scoring, retry, and saved history', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const headers = await register(page);
+  const sid = await createSession(page, headers, 'Practice', 'chat');
+  await page.goto('/chat/' + sid);
+  await page.getByRole('button', { name: 'Quiz me on photosynthesis' }).click();
+  await expect(page.getByText('Quiz · Question 1 of 2')).toBeVisible();
+  await page.getByRole('button', { name: 'Multiplication' }).click();
+  await expect(page.getByText(/Incorrect/)).toBeVisible();
+  await page.getByRole('button', { name: 'Yes, explain' }).click();
+  await expect(page.locator('.bubble-ai strong')).toHaveText('inverse operations');
+  await page.getByRole('button', { name: 'Next →' }).click();
+  await page.getByRole('button', { name: '4', exact: true }).click();
+  await expect(page.getByText('✓ Correct! Two pairs make four.')).toBeVisible();
+  await page.getByRole('button', { name: 'Skip' }).click();
+  await page.getByRole('button', { name: 'See Results →' }).click();
+  await expect(page.getByText('50%', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Retry' }).click();
+  await expect(page.getByRole('button', { name: 'Subtraction' })).toBeEnabled();
+  await page.getByRole('button', { name: 'Subtraction' }).click();
+  await expect(page.getByText('✓ Correct! They are inverse operations.')).toBeVisible();
+
+  await page.reload();
+  await expect(page.getByText('Quiz completed — start a new one to practice again.')).toBeVisible();
+  await expect(page.locator('.bubble-ai strong')).toHaveText('inverse operations');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+});

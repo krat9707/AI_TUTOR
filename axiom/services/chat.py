@@ -88,7 +88,7 @@ def quiz(ctx, tid, data):
     with ctx.publish() as study:
         ctx.db.add(Interaction(session_id=study.id, kind="quiz", question=f"Quiz: {hint}",
                                answer=result, thread_id=tid, thread_name=name))
-    return {"ok": True, "result": result}
+    return {"ok": True, "result": result, "result_html": render_session_markdown(result)}
 
 
 def _thread(ctx, tid):

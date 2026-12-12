@@ -14,13 +14,8 @@
 html,body{height:100%;overflow:hidden}
 body{font-family:'DM Sans',sans-serif;background:var(--white);color:var(--black);-webkit-font-smoothing:antialiased}
 
-/* LOADER */
-#loader{position:fixed;inset:0;z-index:9999;background:var(--white);display:flex;align-items:center;justify-content:center;gap:8px}
-.ld{width:8px;height:8px;border-radius:50%;background:var(--g4)}
-@keyframes ldp{from{transform:scaleY(.4);opacity:.3}to{transform:scaleY(1.4);opacity:1}}
-
 /* LAYOUT — single column */
-.layout{display:grid;grid-template-rows:52px 44px 1fr;height:100vh;opacity:0}
+.layout{display:grid;grid-template-rows:52px 44px minmax(0,1fr);height:100vh;height:100dvh}
 .tab-bar-wrap{background:var(--white);display:flex;justify-content:center;overflow:hidden}
 
 /* ── TOPBAR ── */
@@ -280,3 +275,33 @@ body{font-family:'DM Sans',sans-serif;background:var(--white);color:var(--black)
 /* ── TOAST ── */
 .toast{position:fixed;bottom:100px;left:50%;transform:translateX(-50%) translateY(10px);z-index:900;background:var(--black);color:var(--white);padding:9px 20px;border-radius:100px;font-size:13px;box-shadow:0 8px 28px rgba(0,0,0,.2);opacity:0;pointer-events:none;transition:opacity .26s,transform .26s;white-space:nowrap}
 .toast.on{opacity:1;transform:translateX(-50%) translateY(0)}
+
+.tab-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  background: none;
+  border: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.tab-select .tab-name { text-align: start; }
+.thread-tab .tab-close:disabled, .tab-new-btn:disabled, .ia-btn:disabled { cursor: default; opacity: .55; }
+.thread-tab .tab-close:focus-visible, .chat-input:focus-visible { outline: 2px solid var(--c-ai); outline-offset: 2px; }
+.chat-area[hidden] { display: none; }
+.chat-input { min-width: 0; }
+.chip, .quiz-opt { font-family: inherit; }
+.quiz-opt { text-align: start; }
+.completed-quiz { color: var(--g4); font-size: 12.5px; font-style: italic; }
+@media (max-width: 720px) {
+  .tb-name { min-width: 0; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .incoming { animation: chat-message-in .28s ease-out; }
+  @keyframes chat-message-in { from { opacity: 0; transform: translateY(8px); } }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dot { animation: none; }
+}

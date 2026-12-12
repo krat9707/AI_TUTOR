@@ -127,9 +127,18 @@ def register_pages(app, database, cookies):
     @app.api_route("/chat/{sid}", methods=["GET", "HEAD"])
     def chat_session_view(request: Request, sid: str):
         login = cookies.open(request.cookies.get(cookies.name))
-        return logged_in(request, login, lambda db, user: render(
-            request, login, "chat_session.html", user=user, session=sessions.get_owned(db, user.id, sid),
-        ))
+
+        def view(db, user):
+            study = sessions.get_owned(db, user.id, sid)
+            try:
+                entry = frontend_entry("src/pages/chat.tsx")
+            except FrontendUnavailable:
+                return cookies.save(login, PlainTextResponse(
+                    "Chat build missing. Run npm --prefix frontend run build.", status_code=503,
+                ))
+            return render(request, login, "chat_session.html", entry=entry, sid=study.sid, topic=study.topic)
+
+        return logged_in(request, login, view)
 
     @app.api_route("/history", methods=["GET", "HEAD"])
     def history(request: Request):
