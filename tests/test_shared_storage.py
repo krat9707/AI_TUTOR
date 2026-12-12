@@ -164,6 +164,16 @@ class SharedStorageTests(unittest.TestCase):
         with target.open(filename) as body:
             self.assertEqual(body.read(), b"%PDF-old")
 
+        archive = LocalObjectStore(self.root / "recovered-uploads")
+        self.assertEqual(copy_referenced(self.worker, target, archive), {"media": 1, "staged": 1})
+        self.assertEqual(copy_referenced(self.worker, target, archive), {"media": 1, "staged": 1})
+        self.assertEqual(archive.local_path(filename).read_bytes(), b"%PDF-old")
+        self.assertEqual(archive.local_path(SourceSpool.key(job_id)).read_bytes(), b"Queued notes")
+        archive.local_path(filename).write_bytes(b"%PDF-new")
+        with self.assertRaisesRegex(RuntimeError, "Destination bytes differ"):
+            copy_referenced(self.worker, target, archive)
+        self.assertEqual(archive.local_path(filename).read_bytes(), b"%PDF-new")
+
         orphan = str(uuid4())
         SourceSpool(target).stage(orphan, io.BytesIO(b"Uncommitted input"), "txt")
         self.assertEqual(sweep_terminal_inputs(self.worker, target, minimum_age=0), 1)

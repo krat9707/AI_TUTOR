@@ -1,8 +1,10 @@
-"""Copy referenced study assets and active job inputs into a configured S3 bucket."""
+"""Copy referenced study assets and active job inputs between local storage and S3."""
 
 import argparse
 import hashlib
+from contextlib import ExitStack
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from sqlalchemy import select
 
@@ -13,10 +15,18 @@ from .services.media_sources import figures_key
 from .storage import LocalObjectStore, SourceSpool, make_storage, media_key
 
 
-def _digest(stream):
+def _digest(stream, size, output=None):
     digest = hashlib.sha256()
+    remaining = size
     while block := stream.read(1024 * 1024):
+        remaining -= len(block)
+        if remaining < 0:
+            raise RuntimeError("Object grew while copying")
         digest.update(block)
+        if output is not None:
+            output.write(block)
+    if remaining:
+        raise RuntimeError("Object ended before its recorded size")
     return digest.hexdigest()
 
 
@@ -26,26 +36,36 @@ def _copy(source, target, key, *, expected=None, optional=False):
     except FileNotFoundError:
         if optional:
             return False
-        raise RuntimeError(f"Missing local object {key!r}") from None
-    with source.open(key) as contents:
-        digest = _digest(contents)
-    if expected is not None and expected != (info.size, digest):
-        raise RuntimeError(f"Local staged source failed integrity check for {key!r}")
+        raise RuntimeError(f"Missing source object {key!r}") from None
 
-    try:
-        remote = target.stat(key)
-    except FileNotFoundError:
+    with ExitStack() as stack:
+        path = source.local_path(key)
+        with source.open(key, etag=info.etag) as contents:
+            if path is None:
+                # The S3 source has no local path. Stage the same bytes we verify.
+                directory = Path(stack.enter_context(TemporaryDirectory(prefix="axiom-media-copy-")))
+                path = directory / "object"
+                with path.open("wb") as output:
+                    digest = _digest(contents, info.size, output)
+            else:
+                digest = _digest(contents, info.size)
+        if expected is not None and expected != (info.size, digest):
+            raise RuntimeError(f"Staged source failed integrity check for {key!r}")
+
         try:
-            target.put_file(key, source.local_path(key))
-        except FileExistsError:
-            # A concurrent copy can win the create. Verify its bytes as well.
-            pass
-        remote = target.stat(key)
-    if remote.size != info.size:
-        raise RuntimeError(f"Destination size differs for {key!r}")
-    with target.open(key, etag=remote.etag) as copied:
-        if _digest(copied) != digest:
-            raise RuntimeError(f"Destination bytes differ for {key!r}")
+            destination = target.stat(key)
+        except FileNotFoundError:
+            try:
+                target.put_file(key, path)
+            except FileExistsError:
+                # A concurrent copy can win the create. Verify its bytes as well.
+                pass
+            destination = target.stat(key)
+        if destination.size != info.size:
+            raise RuntimeError(f"Destination size differs for {key!r}")
+        with target.open(key, etag=destination.etag) as copied:
+            if _digest(copied, destination.size) != digest:
+                raise RuntimeError(f"Destination bytes differ for {key!r}")
     return True
 
 
@@ -77,21 +97,26 @@ def copy_referenced(database, source, target):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", type=Path, required=True, help="Existing local upload directory")
+    direction = parser.add_mutually_exclusive_group(required=True)
+    direction.add_argument("--source", type=Path, help="Copy from this local directory into the configured bucket")
+    direction.add_argument("--restore-to", type=Path, help="Copy from the configured bucket into this local directory")
     args = parser.parse_args()
-    if not args.source.is_dir():
+    if args.source and not args.source.is_dir():
         parser.error("--source must be an existing directory")
     config = settings()
     if not config["AXIOM_S3_BUCKET"]:
-        parser.error("Set AXIOM_S3_BUCKET for the destination")
-    target = make_storage(config["UPLOAD_FOLDER"], config)
-    database = open_database(config)
-    try:
-        counts = copy_referenced(database, LocalObjectStore(args.source), target)
+        parser.error("Set AXIOM_S3_BUCKET for the bucket used in the copy")
+    with ExitStack() as stack:
+        bucket = make_storage(config["UPLOAD_FOLDER"], config)
+        stack.callback(bucket.close)
+        database = open_database(config)
+        stack.callback(database.close)
+        if args.source:
+            counts = copy_referenced(database, LocalObjectStore(args.source), bucket)
+        else:
+            args.restore_to.mkdir(parents=True, exist_ok=True, mode=0o700)
+            counts = copy_referenced(database, bucket, LocalObjectStore(args.restore_to))
         print(f"Verified {counts['media']} media objects and {counts['staged']} active job inputs.")
-    finally:
-        database.close()
-        target.close()
 
 
 if __name__ == "__main__":

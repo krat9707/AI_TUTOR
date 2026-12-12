@@ -1,0 +1,367 @@
+"""Rehearse a database and media cutover with synthetic data and no external services."""
+
+import base64
+import io
+import json
+import os
+import re
+import shutil
+import socket
+import sqlite3
+import subprocess
+import sys
+import unittest
+import wave
+from contextlib import closing, contextmanager, redirect_stdout
+from datetime import timedelta
+from pathlib import Path
+from unittest.mock import patch
+
+import boto3
+from httpx import Cookies
+from moto import mock_aws
+from pypdf import PdfWriter
+from starlette.routing import Mount
+from starlette.staticfiles import StaticFiles
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
+
+from axiom import create_app
+from axiom.database import Database, database_url
+from axiom.migrations import LATEST_VERSION, schema_version, upgrade_database
+from axiom.migrations.transfer import copy_sqlite
+from axiom.models import IngestionJob, utc_now
+from axiom.services import jobs
+from axiom.storage import LocalObjectStore, SourceSpool, make_storage
+from axiom.storage_transfer import copy_referenced, main as transfer_media
+from axiom.worker import process_once
+from http_fixture import CSRFClient
+from scripts.postgres_fixture import temporary_postgres
+
+
+OWNER = {"username": "learner", "email": "learner@example.test", "password": "fixture-password"}
+SECRET = "cutover-rehearsal-signing-key"
+THREAD = "cutover-fixture-thread"
+SUMMARY = "The lesson **summary**."
+TUTOR_REPLY = "Try an **inverse operation**."
+PDF_TEXT = "Find a common denominator."
+AUDIO_TEXT = "Sound travels through a medium."
+TEXT = "Read the question before calculating."
+YOUTUBE_CHUNK = {"start": 2.4, "text": "Balance both sides of the equation."}
+PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOosXoLAALZAaQGKdQKAAAAAElFTkSuQmCC"
+OCR = {"pages": [{"index": 0, "markdown": PDF_TEXT, "images": [{"image_base64": PIXEL}]}]}
+ANNOTATIONS = [{"id": 7, "page": 1, "color": "yellow", "text": "denominator",
+                "rects": [{"x": 0.12, "y": 0.32, "w": 0.18, "h": 0.04}]}]
+
+
+def pdf_fixture():
+    output = io.BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(400, 460)
+    writer.write(output)
+    return output.getvalue()
+
+
+def audio_fixture(sample):
+    output = io.BytesIO()
+    with wave.open(output, "wb") as wav:
+        wav.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+        wav.writeframes(bytes([sample, 0]) * 800)
+    return output.getvalue()
+
+
+def deny_network(*args, **kwargs):
+    raise AssertionError("External network connections are disabled during the rehearsal")
+
+
+class CutoverRehearsal(unittest.TestCase):
+    def __init__(self, root, postgres, s3):
+        super().__init__("runTest")
+        self.root = root
+        self.postgres = postgres
+        self.s3 = s3
+        self.sqlite_path = root / "original.db"
+        self.sqlite = database_url(None, self.sqlite_path)
+        self.original_uploads = root / "original-uploads"
+        self.original_avatars = root / "original-avatars"
+        self.live_bucket = self.make_bucket("axiom-rehearsal-live")
+        self.recovery_bucket = self.make_bucket("axiom-rehearsal-restore")
+        self.session_ids = {}
+        self.avatar_bytes = base64.b64decode(PIXEL)
+        self.pdf = pdf_fixture()
+        self.audio = audio_fixture(0)
+        self.new_audio = audio_fixture(1)
+        self.replacement_audio = audio_fixture(2)
+        self.note = "Réviser l’équation avant le test."
+        self.new_note = "A note saved after switching to PostgreSQL."
+
+    def make_bucket(self, bucket):
+        with closing(self.s3.client("s3")) as s3:
+            s3.create_bucket(Bucket=bucket)
+        return {"AXIOM_S3_BUCKET": bucket, "AXIOM_S3_PREFIX": "private/axiom"}
+
+    @contextmanager
+    def web(self, url, uploads, avatars, bucket=None):
+        avatars.mkdir(parents=True, exist_ok=True)
+        app = create_app({
+            "AXIOM_ENV": "development", "TESTING": False, "SECRET_KEY": SECRET,
+            "DATABASE_URL": str(url), "AXIOM_TRUSTED_HOSTS": ("testserver",),
+            "UPLOAD_FOLDER": str(uploads), "AVATAR_FOLDER": str(avatars),
+            "AXIOM_S3_BUCKET": "", **(bucket or {}),
+        })
+        app.router.routes.insert(0, Mount("/static/avatars", app=StaticFiles(directory=avatars)))
+        with CSRFClient(app, follow_redirects=False) as client:
+            self.assertEqual(client.get("/health/ready").status_code, 200)
+            yield client
+
+    def payload(self, response, code=200):
+        self.assertEqual(response.status_code, code, response.text)
+        return response.json()
+
+    def session_path(self, mode):
+        return f"/api/session/{self.session_ids[mode]}"
+
+    def upload(self, web, mode, filename, contents, *, audio=False):
+        endpoint, field = ("upload_audio", "audio") if audio else ("upload_doc", "file")
+        return self.payload(web.post(f"{self.session_path(mode)}/{endpoint}", files={field: (filename, contents)},
+                                     headers={"Prefer": "respond-async"}), 202)["job_id"]
+
+    def status(self, web, mode, job_id):
+        return self.payload(web.get(f"{self.session_path(mode)}/ingestion/{job_id}"))
+
+    def process(self, database, worker_dir, job_id, bucket=None):
+        worker_dir.mkdir(parents=True, exist_ok=True)
+        with closing(make_storage(worker_dir, bucket or {})) as storage:
+            self.assertTrue(process_once(database, str(worker_dir), job_id, storage=storage))
+
+    def seed(self, web, origin):
+        self.payload(web.post("/api/auth/register", json=OWNER))
+        self.owner_cookies = Cookies(web.cookies)
+        self.avatar = self.payload(web.post("/api/auth/upload_avatar",
+                                            files={"avatar": ("learner.png", self.avatar_bytes, "image/png")}))["avatar_url"]
+        for mode in ("topic", "chat", "pdf", "audio", "text", "youtube"):
+            self.session_ids[mode] = self.payload(web.post(
+                "/api/session/create", json={"topic": f"Fixture {mode}", "content_type": mode},
+            ))["sid"]
+
+        pdf_id = self.upload(web, "pdf", "fractions.pdf", self.pdf)
+        audio_id = self.upload(web, "audio", "lecture.wav", self.audio, audio=True)
+        youtube_id = self.payload(web.post(f"{self.session_path('youtube')}/add_youtube",
+                                           json={"url": "https://youtu.be/Rl0ludWTLxs"}), 202)["job_id"]
+        for mode, job_id in (("pdf", pdf_id), ("audio", audio_id), ("youtube", youtube_id)):
+            self.process(origin, self.original_uploads, job_id)
+            self.assertEqual(self.status(web, mode, job_id)["status"], "succeeded")
+        self.payload(web.post(f"{self.session_path('pdf')}/annotations", json={"annotations": ANNOTATIONS}))
+        self.payload(web.post(f"{self.session_path('chat')}/thread/{THREAD}/chat",
+                              json={"message": "How do I check my work?", "thread_name": "Review", "history": []}))
+        self.payload(web.post(f"{self.session_path('topic')}/tutor", json={"question": "Explain the topic."}))
+        text_id = self.upload(web, "text", "notes.txt", TEXT.encode("utf-8"))
+        return text_id
+
+    def save_study_work(self, web):
+        for mode in ("topic", "pdf", "audio", "text", "youtube"):
+            path = self.session_path(mode)
+            self.payload(web.post(f"{path}/save_notes", json={"notes": self.note}))
+            self.assertEqual(self.payload(web.post(f"{path}/summarize"))["result"], SUMMARY)
+
+    def check_media(self, web, mode, expected):
+        path = self.session_path(mode)
+        filename = self.payload(web.get(f"{path}/data"))["pdf_filename"]
+        name = filename.removeprefix(self.session_ids[mode] + "_")
+        kind = "audio" if mode == "new-audio" else mode
+        url = f"{path}/{kind}/{name}"
+        header = web.head(url)
+        self.assertEqual((header.status_code, header.headers["content-length"]), (200, str(len(expected))))
+        first = web.get(url, headers={"Range": "bytes=0-7"})
+        self.assertEqual((first.status_code, first.content), (206, expected[:8]))
+        self.assertEqual(first.headers["content-range"], f"bytes 0-7/{len(expected)}")
+        full = web.get(url)
+        self.assertEqual((full.status_code, full.content), (200, expected))
+        return url
+
+    def check_study_work(self, web, *, after_cutover=False):
+        web.cookies = Cookies(self.owner_cookies)
+        history = web.get("/history")
+        self.assertEqual(history.status_code, 200)
+        payload = re.search(r'<script id="history-data" type="application/json">(.*?)</script>', history.text, re.S)
+        self.assertIsNotNone(payload)
+        spaces = {item["id"]: item["type"] for item in json.loads(payload[1])["spaces"]}
+        self.assertEqual(spaces, {sid: mode if mode != "new-audio" else "audio"
+                                  for mode, sid in self.session_ids.items() if mode != "new-audio" or after_cutover})
+        for mode in ("topic", "pdf", "audio", "text", "youtube"):
+            path = self.session_path(mode)
+            self.assertEqual(web.get(path.removeprefix("/api")).status_code, 200)
+            data = self.payload(web.get(f"{path}/data"))
+            self.assertEqual(data["notes"], self.new_note if after_cutover and mode == "topic" else self.note)
+            self.assertEqual(data["summary"], SUMMARY)
+
+        profile = web.get("/profile")
+        self.assertEqual(profile.status_code, 200)
+        self.assertIn("/static/" + self.avatar, profile.text)
+        self.assertEqual(web.get("/static/" + self.avatar).content, self.avatar_bytes)
+        pdf_url = self.check_media(web, "pdf", self.pdf)
+        audio_url = self.check_media(web, "audio", self.audio)
+        media_urls = [pdf_url, audio_url]
+        if after_cutover:
+            media_urls.append(self.check_media(web, "new-audio", self.new_audio))
+
+        pdf_path = self.session_path("pdf")
+        self.assertEqual(self.payload(web.get(f"{pdf_path}/annotations"))["annotations"], ANNOTATIONS)
+        figures = self.payload(web.get(f"{pdf_path}/ocr_figures"))["figures"]
+        self.assertEqual((len(figures), figures[0]["page"], figures[0]["b64"]), (1, 1, PIXEL))
+        self.assertEqual(self.payload(web.get(f"{self.session_path('text')}/data"))["doc_count"], 1)
+        self.assertEqual(self.payload(web.get(f"{self.session_path('youtube')}/transcript"))["chunks"], [YOUTUBE_CHUNK])
+        chat_path = self.session_path("chat")
+        chat = web.get(chat_path.removeprefix("/api"))
+        self.assertEqual((chat.status_code, chat.headers["location"]), (302, "/chat/" + self.session_ids["chat"]))
+        thread = self.payload(web.get(f"{chat_path}/thread/{THREAD}/messages"))["messages"]
+        self.assertIn("<strong>inverse operation</strong>", thread[1]["content_html"])
+        topic = web.get(self.session_path("topic").removeprefix("/api"))
+        topic_data = re.search(r'<script id="study-data" type="application/json">(.*?)</script>', topic.text, re.S)
+        self.assertIsNotNone(topic_data)
+        self.assertIn("<strong>inverse operation</strong>", json.loads(topic_data[1])["messages"][1]["html"])
+
+        web.cookies.clear()
+        self.assertEqual(web.get(pdf_url).status_code, 401)
+        self.payload(web.post("/api/auth/login", json={"identifier": OWNER["email"], "password": OWNER["password"]}))
+        self.assertEqual(web.get(pdf_url, headers={"Range": "bytes=0-7"}).status_code, 206)
+        return media_urls
+
+    def check_ownership(self, web, media_urls, *, existing=False):
+        web.cookies.clear()
+        if existing:
+            self.payload(web.post("/api/auth/login", json={"identifier": "other", "password": "fixture-password"}))
+        else:
+            self.payload(web.post("/api/auth/register", json={
+                "username": "other", "email": "other@example.test", "password": "fixture-password",
+            }))
+        for mode in self.session_ids:
+            self.assertEqual(web.get(f"{self.session_path(mode)}/data").status_code, 404)
+        for url in media_urls:
+            self.assertEqual(web.get(url, headers={"Range": "bytes=0-7"}).status_code, 404)
+        web.cookies = Cookies(self.owner_cookies)
+
+    def pg_tool(self, executable, url, *options):
+        subprocess.run([executable, "--host", url.query["host"], "--port", url.query["port"],
+                        "--username", url.username, "--dbname", url.database, *options], check=True)
+
+    def runTest(self):
+        origin = self.enterContext(closing(Database(self.sqlite)))
+        primary = self.enterContext(closing(Database(self.postgres)))
+        upgrade_database(origin.engine)
+        upgrade_database(primary.engine)
+
+        with self.web(self.sqlite, self.original_uploads, self.original_avatars) as web:
+            text_id = self.seed(web, origin)
+        with self.assertRaisesRegex(RuntimeError, "Drain active ingestion jobs"):
+            copy_sqlite(self.sqlite_path, primary)
+        self.process(origin, self.original_uploads, text_id)
+        with self.web(self.sqlite, self.original_uploads, self.original_avatars) as web:
+            web.cookies.update(self.owner_cookies)
+            self.save_study_work(web)
+
+        sqlite_backup = self.root / "pre-cutover.db"
+        with closing(sqlite3.connect(self.sqlite_path)) as source, closing(sqlite3.connect(sqlite_backup)) as backup:
+            source.backup(backup)
+        self.assertEqual(copy_sqlite(sqlite_backup, primary), {"user": 1, "study_session": 6, "interaction": 7, "ingestion_job": 4})
+        original_media = LocalObjectStore(self.original_uploads)
+        live = self.enterContext(closing(make_storage(self.root / "web-cache", self.live_bucket)))
+        self.assertEqual(copy_referenced(primary, original_media, live), {"media": 3, "staged": 0})
+
+        with self.web(self.postgres, self.root / "web-cache", self.original_avatars, self.live_bucket) as web:
+            media_urls = self.check_study_work(web)
+            self.check_ownership(web, media_urls)
+        with self.web(database_url(None, sqlite_backup), self.original_uploads, self.original_avatars) as web:
+            self.check_study_work(web)
+        print("Cutover and pre-write rollback reopened all six modes and verified owner access.", flush=True)
+
+        with self.web(self.postgres, self.root / "web-cache", self.original_avatars, self.live_bucket) as web:
+            web.cookies.update(self.owner_cookies)
+            self.payload(web.post(f"{self.session_path('topic')}/save_notes", json={"notes": self.new_note}))
+            self.session_ids["new-audio"] = self.payload(web.post(
+                "/api/session/create", json={"topic": "Post-cutover recording", "content_type": "audio"},
+            ))["sid"]
+            worker_dir = self.root / "worker-cache"
+            new_id = self.upload(web, "new-audio", "new.wav", self.new_audio, audio=True)
+            self.process(primary, worker_dir, new_id, self.live_bucket)
+            self.assertEqual(self.status(web, "new-audio", new_id)["status"], "succeeded")
+            active_id = self.upload(web, "audio", "replacement.wav", self.replacement_audio, audio=True)
+            # Simulate a worker exiting after its claim commits but before media publication.
+            interrupted = jobs.claim(primary, active_id)
+            self.assertIsNotNone(interrupted)
+            self.assertEqual(self.status(web, "audio", active_id)["status"], "running")
+
+        backup_dir = self.root / "post-cutover-backup"
+        backup_dir.mkdir(mode=0o700)
+        archive = backup_dir / "database.dump"
+        self.pg_tool("pg_dump", self.postgres, "--format=custom", "--no-owner", "--no-privileges", "--file", archive)
+        archive_media = LocalObjectStore(backup_dir / "media")
+        self.assertEqual(copy_referenced(primary, live, archive_media), {"media": 4, "staged": 1})
+        saved_avatars = shutil.copytree(self.original_avatars, backup_dir / "avatars")
+
+        with primary.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+            connection.exec_driver_sql("CREATE DATABASE axiom_recovery")
+        recovery_url = self.postgres.set(database="axiom_recovery")
+        self.pg_tool("pg_restore", recovery_url, "--single-transaction", "--exit-on-error", "--no-owner", "--no-privileges", archive)
+        recovered = self.enterContext(closing(Database(recovery_url)))
+        self.assertEqual(schema_version(recovered.engine), LATEST_VERSION)
+        restored = self.enterContext(closing(make_storage(self.root / "restored-web", self.recovery_bucket)))
+        self.assertEqual(copy_referenced(recovered, archive_media, restored), {"media": 4, "staged": 1})
+        restored_avatars = shutil.copytree(saved_avatars, self.root / "restored-avatars")
+        with self.web(recovery_url, self.root / "restored-web", restored_avatars, self.recovery_bucket) as web:
+            media_urls = self.check_study_work(web, after_cutover=True)
+            self.check_ownership(web, media_urls, existing=True)
+            self.assertEqual(self.status(web, "audio", active_id)["status"], "running")
+
+        # Keep PostgreSQL after accepting writes. Switch media to a verified local copy during recovery.
+        fallback_dir = self.root / "recovered-local-media"
+        arguments = ["storage_transfer", "--restore-to", str(fallback_dir)]
+        config = {"DATABASE_URL": str(recovery_url), "AXIOM_UPLOAD_DIR": str(self.root / "restored-web"),
+                  "AXIOM_ENV": "development", **self.recovery_bucket}
+        transfer_output = io.StringIO()
+        with (patch.object(sys, "argv", arguments), patch.dict(os.environ, config), redirect_stdout(transfer_output)):
+            transfer_media()
+        self.assertIn("Verified 4 media objects and 1 active job inputs.", transfer_output.getvalue())
+        fallback = LocalObjectStore(fallback_dir)
+        with self.web(recovery_url, fallback_dir, restored_avatars) as web:
+            self.check_study_work(web, after_cutover=True)
+            with recovered.transaction() as connection:
+                connection.get(IngestionJob, active_id).lease_until = utc_now() - timedelta(seconds=1)
+            self.process(recovered, fallback_dir, active_id)
+            self.assertFalse(jobs.complete(recovered, interrupted, lambda _: self.fail("Stale worker published"), "{}"))
+            status = self.status(web, "audio", active_id)
+            self.assertEqual((status["status"], status["attempts"]), ("succeeded", 2))
+            self.check_media(web, "audio", self.replacement_audio)
+        with self.assertRaises(FileNotFoundError):
+            fallback.stat(SourceSpool.key(active_id))
+        print("Restored a PostgreSQL dump, media and avatars. Local media fallback preserved new writes and recovered the interrupted job.", flush=True)
+
+
+def main():
+    environment = {name: value for name, value in os.environ.items()
+                   if not name.startswith(("AXIOM_", "AWS_", "DB_", "PG"))}
+    environment.update(PYTHON_DOTENV_DISABLED="1", GROQ_API_KEY="fixture-only")
+    with (
+        patch.dict(os.environ, environment, clear=True),
+        temporary_postgres() as (root, postgres),
+        mock_aws(),
+        patch.object(socket.socket, "connect", deny_network),
+        patch.object(socket.socket, "connect_ex", deny_network),
+        patch("axiom.ai.retrieval.embedding_models", return_value={}),
+        patch("axiom.services.document_ingestion.ocr_pdf", return_value=OCR),
+        patch("axiom.services.audio_ingestion.transcribe_audio", return_value=AUDIO_TEXT),
+        patch("axiom.services.youtube._fetch_yt_transcript",
+              return_value=({"content": [{"offset": 2400, "text": YOUTUBE_CHUNK["text"]}]}, "pool")),
+        patch("axiom.services.youtube._fetch_title", return_value="Fixture lecture"),
+        patch("axiom.ai.assistant.StudyAssistantHandler.summarize_content", return_value=SUMMARY),
+        patch("axiom.ai.assistant.StudyAssistantHandler.get_tutoring", return_value=TUTOR_REPLY),
+    ):
+        session = boto3.Session(aws_access_key_id="fixture", aws_secret_access_key="fixture", region_name="us-east-1")
+        with patch("boto3.client", side_effect=session.client):
+            test = CutoverRehearsal(root, postgres, session)
+            return not unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([test])).wasSuccessful()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

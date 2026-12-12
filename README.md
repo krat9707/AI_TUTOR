@@ -117,7 +117,7 @@ With `initdb` and `pg_ctl` on your PATH, run `poetry run python scripts/test_pos
 
 ### Migration rehearsal and source jobs
 
-The relational transfer command `poetry run python -m axiom.migrations copy-sqlite --source /path/to/backup.db` requires an explicitly configured, already-migrated, empty `DATABASE_URL` target. It copies a consistent read-only SQLite snapshot, checks each table's row counts and digests, preserves primary keys/password hashes and refuses a nonempty destination or active ingestion jobs. It does not transfer media or caches; do not perform a live cutover based on relational data alone.
+The relational transfer command `poetry run python -m axiom.migrations copy-sqlite --source /path/to/backup.db` requires an explicitly configured, already-migrated, empty `DATABASE_URL` target. It copies a consistent read-only SQLite snapshot, checks each table's row counts and digests, preserves primary keys and password hashes, and refuses a nonempty destination or active ingestion jobs. Pair the database transfer with the media and avatar copies below.
 
 Web and worker must point to the same database. PDF, text, audio, and YouTube jobs report durable status, use renewable leases and bounded retries, and publish against the current source revision. The owning account can reopen a pending session to follow progress. YouTube quota failures can be retried from the same session after updating the Supadata key.
 
@@ -135,6 +135,28 @@ For a local-to-bucket cutover, pause web writes and stop workers before copying.
 poetry run python -m axiom.storage_transfer --source /path/to/current/uploads
 ```
 
-The command verifies referenced PDF/audio files, OCR figures, and active job inputs. It checks object size and SHA-256, refuses mismatched existing objects, and can resume a partial copy. Keep the original directory and database snapshot for rollback. After enabling bucket writes, include new bucket objects in any rollback plan. Embedding caches and profile avatars remain local. Cleanup covers terminal staged inputs and replaced or cleared media. Orphans from crashes or failed deletes still need a reconciliation policy.
+To archive bucket media or prepare local media fallback, point the command at the database and bucket from the same recovery point:
+
+```sh
+poetry run python -m axiom.storage_transfer --restore-to /path/to/private/media
+```
+
+Both directions verify referenced PDF and audio files, OCR figures, and active job inputs. They check size and SHA-256, refuse mismatched existing objects, and can resume a partial copy. Back up profile avatars separately from `static/avatars/`. Embedding caches can be rebuilt. Cleanup covers terminal staged inputs and replaced or cleared media. Orphans from crashes or failed deletes still need a reconciliation policy.
+
+### Database and media cutover procedure
+
+1. Pause learner writes and drain active ingestion on SQLite. Stop workers, take a consistent SQLite backup, and retain the matching uploads and avatars in private storage. Preserve the session signing key in the deployment's secret store so existing sessions can reopen.
+2. Migrate an empty PostgreSQL database, run `copy-sqlite` against the SQLite backup, and run `storage_transfer --source` against the original uploads with the new database and bucket configured. Verify an existing account, all six study modes, and authenticated PDF and audio playback before opening writes. Before PostgreSQL accepts learner writes, rollback can use the matching SQLite backup, local uploads and avatars, and previous application release.
+3. After enabling writes on PostgreSQL, quiesce web writes and workers before taking a paired backup. Use `pg_dump --format=custom` and archive the matching bucket objects with `storage_transfer --restore-to`, including staged inputs for any pending jobs. Retain the avatar copy alongside the backup. [PostgreSQL pg_dump](https://www.postgresql.org/docs/current/app-pgdump.html)
+4. Restore the dump into a fresh PostgreSQL database with `pg_restore --single-transaction --exit-on-error`. To restore bucket storage, import the matching media archive into a fresh bucket or prefix with `storage_transfer --source`. For local media fallback, keep the recovered PostgreSQL database, set `AXIOM_UPLOAD_DIR` to the matching media directory, and clear `AXIOM_S3_BUCKET` on web and workers. Restore avatars and check owner access, media playback, and job status before resuming workers and learner writes. This recovery path preserves changes saved after cutover. [PostgreSQL pg_restore](https://www.postgresql.org/docs/current/app-pgrestore.html)
+
+Run the isolated rehearsal after building the frontend and placing `initdb`, `pg_ctl`, `pg_dump`, and `pg_restore` on your `PATH`:
+
+```sh
+poetry install -E postgres -E s3 --with storage-test
+poetry run python scripts/rehearse_cutover.py
+```
+
+The rehearsal creates a temporary PostgreSQL cluster and uses an in-process S3 emulator with synthetic learner data. It tests rollback before writes, restore of work saved after cutover, and recovery after an interrupted worker's lease expires. Hosted PostgreSQL TLS, production ingress, and access to a real private bucket remain staging checks.
 
 Liveness: `/health/live`; database readiness: `/health/ready`. These do not measure worker availability or provider health. Do not deploy this interim implementation as a production-ready release.
