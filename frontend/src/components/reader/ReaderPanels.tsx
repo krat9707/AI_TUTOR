@@ -53,12 +53,12 @@ export function ReaderQuiz({ api, toast }: ToolProps) {
   </div>;
 }
 
-export function ReaderNotes({ api, toast, draft, setDraft }: ToolProps & {
-  draft: string; setDraft: (value: string) => void;
+export function ReaderNotes({ api, toast, draft, setDraft, placeholder }: ToolProps & {
+  draft: string; setDraft: (value: string) => void; placeholder?: string;
 }) {
   const { busy, run } = useStudyAction(toast);
   return <div className="tp-body">
-    <NotesEditor draft={draft} setDraft={setDraft} reader />
+    <NotesEditor draft={draft} setDraft={setDraft} reader placeholder={placeholder} />
     <button type="button" className="save-btn" disabled={busy} onClick={() => void run(async () => {
       await api.post('save_notes', { notes: draft });
       toast('Notes saved');

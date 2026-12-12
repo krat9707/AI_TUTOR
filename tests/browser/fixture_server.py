@@ -14,7 +14,8 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from fastapi.responses import Response
-from pypdf import PdfWriter
+from pypdf import PdfReader, PdfWriter
+from pypdf.errors import PdfReadError
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from starlette.routing import Mount
 from starlette.staticfiles import StaticFiles
@@ -47,6 +48,36 @@ def fixture_pdf():
     buffer = BytesIO()
     writer.write(buffer)
     return Response(buffer.getvalue(), media_type="application/pdf")
+
+
+def fixture_scanned_pdf():
+    writer = PdfWriter()
+    writer.add_blank_page(400, 460)
+    writer.add_metadata({"/Title": "Scanned fixture"})
+    buffer = BytesIO()
+    writer.write(buffer)
+    return Response(buffer.getvalue(), media_type="application/pdf")
+
+
+def fixture_ocr(path):
+    try:
+        if PdfReader(path).metadata.title != "Scanned fixture":
+            return None
+    except (AttributeError, OSError, PdfReadError, ValueError):
+        return None
+    lines = [
+        "# Scanned equation",
+        "Legacy scan content.",
+        "First Repeat phrase belongs here.",
+        "Second Repeat **phrase** belongs here.",
+        *[f"Work through scan exercise {index} before checking your solution." for index in range(12)],
+        "Check the solution by substituting the value into the original equation.",
+    ]
+    pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOosXoLAALZAaQGKdQKAAAAAElFTkSuQmCC"
+    return {"pages": [{
+        "index": 0, "markdown": "\n\n".join(lines),
+        "images": [{"image_base64": pixel}],
+    }]}
 
 
 def deny_network(*args, **kwargs):
@@ -98,7 +129,7 @@ def main():
         stack.enter_context(patch.object(socket.socket, "connect", deny_network))
         stack.enter_context(patch.object(socket.socket, "connect_ex", deny_network))
         stack.enter_context(patch("axiom.ai.retrieval.embedding_models", return_value={}))
-        stack.enter_context(patch("axiom.services.document_ingestion.ocr_pdf", return_value=None))
+        stack.enter_context(patch("axiom.services.document_ingestion.ocr_pdf", side_effect=fixture_ocr))
         stack.enter_context(patch("axiom.services.audio_ingestion.transcribe_audio",
                                   return_value="Sound waves travel through a medium."))
         stack.enter_context(patch("axiom.services.youtube._fetch_yt_transcript", side_effect=fixture_transcript))
@@ -130,6 +161,7 @@ def main():
         })
         app.router.routes.insert(0, Mount("/static/avatars", app=StaticFiles(directory=avatars)))
         app.add_api_route("/_fixtures/lecture.pdf", fixture_pdf)
+        app.add_api_route("/_fixtures/scanned.pdf", fixture_scanned_pdf)
         web_database = app.state.database
         stack.callback(web_database.close)
         worker_database = Database(web_database.engine.url)

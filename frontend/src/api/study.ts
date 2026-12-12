@@ -5,7 +5,7 @@ export type TranscriptChunk = { start: number; text: string };
 type Action = 'tutor' | 'summarize' | 'quiz' | 'exam' | 'save_notes' | 'key_concepts' | 'explain_concept' |
   'text_explain' | 'text_chapters';
 
-async function read<T>(response: Response): Promise<T> {
+export async function readStudyResponse<T>(response: Response): Promise<T> {
   const data = await response.json();
   if (!response.ok || !data.ok) throw new Error(data.error || 'The request failed.');
   return data;
@@ -15,11 +15,11 @@ export function studyApi(sessionId: string) {
   const base = '/api/session/' + encodeURIComponent(sessionId);
   return {
     async post<T = void>(action: Action, payload?: object): Promise<T> {
-      return read<T>(await requestMutation(base + '/' + action, 'POST', payload));
+      return readStudyResponse<T>(await requestMutation(base + '/' + action, 'POST', payload));
     },
     async transcript(signal: AbortSignal) {
       const response = await fetch(base + '/transcript', { credentials: 'same-origin', redirect: 'error', signal });
-      return read<{ chunks: TranscriptChunk[] }>(response);
+      return readStudyResponse<{ chunks: TranscriptChunk[] }>(response);
     },
   };
 }

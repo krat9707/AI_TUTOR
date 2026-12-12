@@ -1,17 +1,14 @@
 import 'vite/modulepreload-polyfill';
-import {
-  AlignLeft, ArrowLeft, BookOpen, ChevronRight, FileText, GraduationCap, Headphones,
-  LayoutGrid, Lightbulb, NotebookPen, PenLine, Share2, SquareCheck, X,
-} from 'lucide-react';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { AlignLeft, ArrowLeft, GraduationCap, Headphones, Share2 } from 'lucide-react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { studyApi, type TutorReply } from '../api/study';
-import { AnnotationsDrawer, SelectionToolbar } from '../components/reader/ReaderAnnotations';
+import { studyApi } from '../api/study';
+import { AnnotationsDrawer, ReaderExplanation, SelectionToolbar, useReaderExplanation } from '../components/reader/ReaderAnnotations';
 import { ListenButton, ReaderAudio } from '../components/reader/ReaderAudio';
 import { ReaderChapters, ReaderNotes, ReaderQuiz, ReaderSummary } from '../components/reader/ReaderPanels';
 import { loadHighlights, readSelection, snippetBounds, withHighlights, type Color, type Selection } from '../components/reader/highlights';
+import { ReaderToolGrid, ReaderToolNav, ReaderToolPanel, studyTools, useReaderTabs, type StudyTool } from '../components/reader/ReaderTools';
 import { readerSource } from '../components/reader/source';
-import { StudyMarkdown, useStudyAction } from '../components/study/StudyControls';
 import { StudyExam } from '../components/study/StudyExam';
 import '../styles/reader.css';
 import '../styles/reader-audio.css';
@@ -20,45 +17,24 @@ type ReaderData = {
   sid: string; topic: string; mode: 'text' | 'audio'; audioUrl: string; source: string; summary: string; notes: string;
 };
 
-const tools = {
-  summary: { name: 'Summary', description: 'Key points', Icon: FileText },
-  quiz: { name: 'Quiz', description: 'Test yourself', Icon: SquareCheck },
-  notes: { name: 'Notes', description: 'Your thoughts', Icon: NotebookPen },
-  chapters: { name: 'Chapters', description: 'AI sections', Icon: BookOpen },
-};
-type Tool = keyof typeof tools;
-type Tab = 'learn' | Tool;
-const toolIds = Object.keys(tools) as Tool[];
-
-function ToolPanel({ id, active, children }: { id: Tab; active: Tab; children: ReactNode }) {
-  return <section className={active === id ? 'rp-panel active' : 'rp-panel'} id={'panel-' + id}
-    role="tabpanel" aria-labelledby={'tab-' + id} hidden={active !== id}>{children}</section>;
-}
-
 function ReaderWorkspace({ reader }: { reader: ReaderData }) {
   const [api] = useState(() => studyApi(reader.sid));
-  const [active, setActive] = useState<Tab>('learn');
-  const [tabs, setTabs] = useState<Tool[]>([]);
   const [draft, setDraft] = useState(reader.notes);
   const [notice, setNotice] = useState<{ text: string }>();
   const [examOpen, setExamOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const tabs = useReaderTabs<StudyTool>(() => setDrawerOpen(false));
   const [selection, setSelection] = useState<Selection>();
-  const [explanationOpen, setExplanationOpen] = useState(false);
-  const [explanation, setExplanation] = useState<TutorReply>();
   const highlightKey = 'ann_' + reader.sid;
   const [highlights, setHighlights] = useState(() => loadHighlights(highlightKey));
   const [wordCount, setWordCount] = useState(0);
   const source = useMemo(() => readerSource(reader.source), [reader.source]);
   const display = useMemo(() => withHighlights(source, highlights), [source, highlights]);
   const body = useRef<HTMLDivElement>(null);
-  const nav = useRef<HTMLDivElement>(null);
-  const slider = useRef<HTMLDivElement>(null);
-  const drawerButton = useRef<HTMLButtonElement>(null);
   const firstHighlight = useRef(true);
   const markToPulse = useRef<HTMLElement | null>(null);
   const pulseTimer = useRef(0);
-  const explain = useStudyAction(message => setExplanation({ result: message }));
+  const explanation = useReaderExplanation(api);
   const ModeIcon = reader.mode === 'audio' ? Headphones : AlignLeft;
 
   function toast(text: string) { setNotice({ text }); }
@@ -102,42 +78,9 @@ function ReaderWorkspace({ reader }: { reader: ReaderData }) {
     setWordCount(reader.source.trim() ? (body.current?.innerText.match(/\S+/g)?.length || 0) : 0);
   }, [reader.source]);
 
-  useLayoutEffect(() => {
-    const selected = nav.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]');
-    const bar = slider.current;
-    if (!nav.current || !selected || !bar) return;
-    const tab = selected.closest<HTMLElement>('.rp-tab-dyn') || selected;
-    const position = () => {
-      bar.style.left = tab.offsetLeft + 'px';
-      bar.style.width = tab.offsetWidth + 'px';
-    };
-    position();
-    const observer = new ResizeObserver(position);
-    observer.observe(nav.current);
-    observer.observe(tab);
-    return () => observer.disconnect();
-  }, [active, tabs]);
-
-  function switchTab(id: Tab) {
-    setActive(id);
-    setDrawerOpen(false);
-  }
-
-  function openTool(id: Tool) {
-    setTabs(previous => previous.includes(id) ? previous : [...previous, id]);
-    switchTab(id);
-    requestAnimationFrame(() => document.getElementById('tab-' + id)?.focus());
-  }
-
-  function closeTab(id: Tool) {
-    setTabs(previous => previous.filter(tab => tab !== id));
-    if (id === active) switchTab('learn');
-    requestAnimationFrame(() => document.getElementById('tab-' + (active === id ? 'learn' : active))?.focus());
-  }
-
   function closeDrawer() {
     setDrawerOpen(false);
-    drawerButton.current?.focus();
+    document.getElementById('ann-nav-btn')?.focus();
   }
 
   function clearSelection() {
@@ -193,19 +136,6 @@ function ReaderWorkspace({ reader }: { reader: ReaderData }) {
     if (bounds) scrollReader(bounds, 60);
   }
 
-  function explainSelection(text: string) {
-    setExplanation(undefined);
-    setExplanationOpen(true);
-    void explain.run(async () => setExplanation(await api.post<TutorReply>('text_explain', { text })));
-  }
-
-  function tabProps(id: Tab) {
-    return {
-      type: 'button' as const, role: 'tab', id: 'tab-' + id, 'aria-controls': 'panel-' + id,
-      'aria-selected': active === id, tabIndex: active === id ? 0 : -1, onClick: () => switchTab(id),
-    };
-  }
-
   return <>
     <div className="layout">
       <header className="topbar">
@@ -234,87 +164,33 @@ function ReaderWorkspace({ reader }: { reader: ReaderData }) {
           onKeyDown={event => { if (event.key === 'Escape') clearSelection(); }}
           dangerouslySetInnerHTML={{ __html: display }} />
         <SelectionToolbar selection={selection} close={clearSelection}
-          explain={() => applyToSelection(({ text }) => { if (!explain.busy) explainSelection(text); })}
+          explain={() => applyToSelection(({ text }) => explanation.explain(text))}
           chat={() => applyToSelection(() => toast('Chat from selection coming soon'))}
           addNote={() => applyToSelection(({ text }) => {
             setDraft(previous => (previous ? previous + '\n\n' : '') + '> ' + text);
-            openTool('notes');
+            tabs.open('notes');
             toast('Added to notes');
           })}
           highlight={color => applyToSelection(current => addHighlight(current, color))} />
       </main>
       <aside className="panel-right" aria-label="Reader tools">
-        <nav className="rp-nav">
-          <div className="reader-tabs" ref={nav} role="tablist" aria-label="Study tools" onKeyDown={event => {
-            if (!(event.target instanceof HTMLButtonElement) || event.target.getAttribute('role') !== 'tab') return;
-            if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-            const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
-            const index = buttons.indexOf(event.target);
-            const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 :
-              (index + (event.key === 'ArrowRight' ? 1 : -1) + buttons.length) % buttons.length;
-            event.preventDefault();
-            buttons[next].focus();
-            buttons[next].click();
-          }}>
-            <div id="rp-slider" ref={slider} aria-hidden="true" />
-            <button className={active === 'learn' ? 'rp-tab active' : 'rp-tab'} {...tabProps('learn')}>
-              <LayoutGrid aria-hidden="true" />Learn
-            </button>
-            {tabs.map(id => {
-              const { name, Icon } = tools[id];
-              return <div className="rp-tab-dyn" key={id}>
-                <button className={active === id ? 'rp-tab active' : 'rp-tab'} {...tabProps(id)}>
-                  <Icon aria-hidden="true" style={{ color: 'var(--c-' + id + ')' }} />{name}
-                </button>
-                <button type="button" className="tab-close" title="Close" aria-label={'Close ' + name} onClick={() => closeTab(id)}>
-                  <X aria-hidden="true" />
-                </button>
-              </div>;
-            })}
-          </div>
-          <button ref={drawerButton} type="button" className="ann-nav-btn" aria-label="Annotations"
-            aria-controls="ann-drawer" aria-expanded={drawerOpen} onClick={() => {
-              setDrawerOpen(true);
-              requestAnimationFrame(() => document.getElementById('ann-drawer')?.querySelector('button')?.focus());
-            }}>
-            <PenLine aria-hidden="true" />{highlights.length > 0 && <span id="ann-badge" />}
-          </button>
-        </nav>
+        <ReaderToolNav items={studyTools} tabs={tabs} drawerOpen={drawerOpen} hasHighlights={highlights.length > 0}
+          openDrawer={() => {
+            setDrawerOpen(true);
+            requestAnimationFrame(() => document.getElementById('ann-drawer')?.querySelector('button')?.focus());
+          }} />
         <div className="rp-panels">
-          <ToolPanel active={active} id="learn">
-            <div className="home-tools">
-              <div className="tool-section-label">Generate</div>
-              <div className="tool-grid">
-                {toolIds.map(id => {
-                  const { name, description, Icon } = tools[id];
-                  return <button type="button" className={'tool-btn t-' + id} key={id} onClick={() => openTool(id)}>
-                    <span className="tool-icon"><Icon aria-hidden="true" /></span>
-                    <span className="tool-info"><span className="tool-name">{name}</span><span className="tool-desc">{description}</span></span>
-                    <span className="tool-arrow"><ChevronRight aria-hidden="true" /></span>
-                  </button>;
-                })}
-              </div>
-            </div>
-          </ToolPanel>
-          <ToolPanel active={active} id="summary"><ReaderSummary api={api} toast={toast} initial={reader.summary} /></ToolPanel>
-          <ToolPanel active={active} id="quiz"><ReaderQuiz api={api} toast={toast} /></ToolPanel>
-          <ToolPanel active={active} id="notes"><ReaderNotes api={api} toast={toast} draft={draft} setDraft={setDraft} /></ToolPanel>
-          <ToolPanel active={active} id="chapters"><ReaderChapters api={api} toast={toast} jump={jumpToChapter} /></ToolPanel>
+          <ReaderToolPanel active={tabs.active} id="learn"><ReaderToolGrid tools={studyTools} onOpen={tabs.open} /></ReaderToolPanel>
+          <ReaderToolPanel active={tabs.active} id="summary"><ReaderSummary api={api} toast={toast} initial={reader.summary} /></ReaderToolPanel>
+          <ReaderToolPanel active={tabs.active} id="quiz"><ReaderQuiz api={api} toast={toast} /></ReaderToolPanel>
+          <ReaderToolPanel active={tabs.active} id="notes"><ReaderNotes api={api} toast={toast} draft={draft} setDraft={setDraft} /></ReaderToolPanel>
+          <ReaderToolPanel active={tabs.active} id="chapters"><ReaderChapters api={api} toast={toast} jump={jumpToChapter} /></ReaderToolPanel>
         </div>
         <AnnotationsDrawer items={highlights} open={drawerOpen} close={closeDrawer} jump={jumpToHighlight}
           remove={id => saveHighlights(highlights.filter(item => item.id !== id))} />
       </aside>
     </div>
-    <section className={'explain-overlay' + (explanationOpen ? ' open' : '')} inert={!explanationOpen} aria-hidden={!explanationOpen}
-      aria-labelledby="explain-heading">
-      <div className="explain-header">
-        <span id="explain-heading"><Lightbulb aria-hidden="true" />Explanation</span>
-        <button type="button" className="tb-btn" aria-label="Close explanation" onClick={() => setExplanationOpen(false)}><X aria-hidden="true" /></button>
-      </div>
-      <div className="explain-body" aria-live="polite">
-        {explanation ? <StudyMarkdown id="explain-text" className="" html={explanation.result_html} text={explanation.result} /> : 'Explaining…'}
-      </div>
-    </section>
+    <ReaderExplanation {...explanation} />
     <StudyExam api={api} topic={reader.topic} reader={reader.mode} open={examOpen} dismiss={() => setExamOpen(false)} />
     <div className={notice ? 'toast on' : 'toast'} id="toast" role="status">{notice?.text}</div>
   </>;

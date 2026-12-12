@@ -1,11 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from '@playwright/test';
 
 const packages = new URL('./node_modules/', import.meta.url);
-const pdfVersion = JSON.parse(readFileSync(new URL('pdfjs-dist/package.json', packages))).version;
-const pdfCdn = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${pdfVersion}/`;
 const scripts = new Map([
   ['https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js', 'gsap/dist/gsap.min.js'],
   ['https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/CustomEase.min.js', 'gsap/dist/CustomEase.min.js'],
@@ -19,11 +16,7 @@ test.beforeEach(async ({ context, baseURL }) => {
     const url = route.request().url();
     if (new URL(url).origin === baseURL) return route.continue();
 
-    const pdfAsset = url.startsWith(pdfCdn) ? url.slice(pdfCdn.length) : '';
-    const packagePath = scripts.get(url) ?? (
-      /^(legacy\/build|cmaps|iccs|standard_fonts|wasm)\/[\w.-]+$/.test(pdfAsset)
-        ? `pdfjs-dist/${pdfAsset}` : null
-    );
+    const packagePath = scripts.get(url);
     if (!packagePath) return route.abort();
     return route.fulfill({
       path: fileURLToPath(new URL(packagePath, packages)),
@@ -81,9 +74,7 @@ async function selectPassage(locator, text) {
   }, text);
 }
 
-test('Text reader keeps highlights, notes, and summaries when reopened and navigates to generated chapters', async ({ page, browserName }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.emulateMedia({ reducedMotion: 'reduce' });
+async function mockSpeech(page) {
   await page.addInitScript(() => {
     window.speechFixture = { text: '', cancels: 0 };
     Object.defineProperty(window, 'SpeechSynthesisUtterance', {
@@ -96,6 +87,12 @@ test('Text reader keeps highlights, notes, and summaries when reopened and navig
       },
     });
   });
+}
+
+test('Text reader keeps highlights, notes, and summaries when reopened and navigates to generated chapters', async ({ page, browserName }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await mockSpeech(page);
   const headers = await register(page);
   const sid = await createSession(page, headers, 'Solving equations', 'text');
   const source = [
@@ -366,23 +363,145 @@ test('PDF upload survives reopen with correctly placed highlights and OCR fallba
     expect(rect.h).toBeLessThan(0.1);
   }
   await expect(first.locator('.pdf-highlight')).toBeVisible();
+  const position = await first.locator('.pdf-highlight').first().getAttribute('style');
   await page.getByTitle('Zoom in').click();
   await expect(page.locator('#zoom-label')).toHaveText('117%');
   await expect(first.locator('.pdf-highlight')).toBeVisible();
+  await expect(first.locator('.pdf-highlight').first()).toHaveAttribute('style', position);
   await page.reload();
   await expect(first.locator('.pdf-highlight')).toBeVisible();
 
   await page.getByTitle('Next', { exact: true }).click();
+  await expect(page.locator('#current-page')).toHaveText('2');
   const rotated = page.locator('#pdf-page-2 .pdf-text-layer[data-main-rotation="90"]');
   await expect(rotated.getByText('Fixture rotated page')).toBeVisible();
   await page.locator('#vt-ocr').click();
   await expect(page.locator('#ocr-view')).toContainText('Fixture first page');
 
-  await context.route(`${pdfCdn}legacy/build/pdf.min.mjs`, route => route.abort());
+  await context.route('**/static/frontend/pdfjs/*/legacy/build/pdf.min.mjs', route => route.abort());
   await page.reload();
   await page.getByRole('button', { name: 'View OCR output instead' }).click();
   await expect(page.locator('#ocr-view')).toContainText('Fixture first page');
   expect(errors).toEqual([]);
+});
+
+test('Scanned PDF reopens OCR highlights, notes, and chat and supports chapters and figures on a phone', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await mockSpeech(page);
+  const headers = await register(page);
+  const sid = await createSession(page, headers, 'Scan exercises', 'pdf');
+  const api = '/api/session/' + sid;
+  const scan = await page.request.get('/_fixtures/scanned.pdf');
+  await expect(scan).toBeOK();
+  const upload = await page.request.post(api + '/upload_doc', {
+    headers, multipart: { file: { name: 'scan.pdf', mimeType: 'application/pdf', buffer: await scan.body() } },
+  });
+  await expect(upload).toBeOK();
+  const original = await page.request.post(api + '/annotations', {
+    headers, data: { annotations: [{ id: 7, text: 'Legacy scan', page: 0, rects: [], color: 'yellow' }] },
+  });
+  await expect(original).toBeOK();
+
+  await page.goto('/session/' + sid);
+  await expect(page.locator('#pdf-page-1 canvas')).toBeInViewport();
+  await expect(page.locator('#pdf-page-1 .pdf-text-layer span')).toHaveCount(0);
+  await expect(page.locator('#pdf-container')).toBeInViewport();
+  await page.getByRole('button', { name: 'Listen', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+  expect(await page.evaluate(() => window.speechFixture.text)).toContain('Legacy scan content.');
+  await page.getByRole('button', { name: 'Pause', exact: true }).click();
+  const ocr = page.locator('#ocr-view');
+  await expect(ocr.locator('mark[data-ann-id="7"]')).toHaveText('Legacy scan');
+
+  const second = ocr.locator('p').filter({ hasText: 'Second Repeat phrase belongs here.' });
+  await second.scrollIntoViewIfNeeded();
+  await selectPassage(second, 'Repeat phrase');
+  await page.route('**/annotations', async route => {
+    if (route.request().method() === 'POST') await route.fulfill({ status: 502, json: { ok: false } });
+    else await route.continue();
+  });
+  await page.getByRole('button', { name: 'Red', exact: true }).click();
+  await expect(second.locator('mark[data-color="red"]')).toHaveCount(2);
+  const retry = page.getByRole('button', { name: 'Retry saving highlights' });
+  await expect(retry).toBeVisible();
+  await page.unroute('**/annotations');
+  const saved = page.waitForResponse(response => response.url().endsWith('/annotations') && response.request().method() === 'POST');
+  await retry.click();
+  const receipt = await saved;
+  expect(receipt.ok()).toBe(true);
+  const annotations = receipt.request().postDataJSON().annotations;
+  expect(annotations.at(-1)).toMatchObject({ page: 0, ocr: { quote: 'Repeat phrase' } });
+  await page.getByRole('button', { name: 'Close annotations' }).click();
+
+  const passage = ocr.getByText('Legacy scan content.', { exact: true });
+  await passage.scrollIntoViewIfNeeded();
+  await selectPassage(passage, 'Legacy scan content.');
+  await page.getByRole('button', { name: 'Explain', exact: true }).click();
+  await expect(page.locator('#explain-text strong')).toHaveText('inverse operations');
+  await page.getByRole('button', { name: 'Close explanation' }).click();
+  await selectPassage(passage, 'Legacy scan content.');
+  await page.getByRole('button', { name: 'Add to notes', exact: true }).click();
+  await expect(page.getByRole('textbox', { name: 'Study notes' })).toHaveValue('> Legacy scan content.');
+  await page.getByRole('button', { name: 'Save Notes' }).click();
+  await expect(page.locator('#toast')).toHaveText('Notes saved');
+  await selectPassage(passage, 'Legacy scan content.');
+  await page.getByRole('button', { name: 'Chat', exact: true }).click();
+  const composer = page.getByRole('textbox', { name: 'Ask about this document' });
+  await expect(composer).toHaveValue('Explain this: "Legacy scan content."');
+  await composer.press('Enter');
+  await expect(page.locator('#chat-messages strong')).toHaveText('inverse operations');
+
+  await page.getByRole('tab', { name: 'Learn' }).click();
+  await page.getByRole('button', { name: 'Chapters AI sections' }).click();
+  await page.getByRole('button', { name: 'Split into Chapters' }).click();
+  await page.getByRole('button', { name: /Check the solution/ }).click();
+  await expect(ocr.getByText('Check the solution by substituting the value into the original equation.')).toBeInViewport();
+  await page.getByRole('tab', { name: 'Learn' }).click();
+  await page.getByRole('button', { name: 'Figures Extracted images' }).click();
+  await page.getByRole('button', { name: 'Figure 1 (Page 1)' }).click();
+  const lightbox = page.getByRole('dialog', { name: 'Figure 1' });
+  await expect(lightbox).toBeVisible();
+  await expect.poll(() => lightbox.locator('img').evaluate(image => image.naturalWidth)).toBe(1);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Figure 1' })).toHaveCount(0);
+  const download = page.waitForEvent('download');
+  await page.getByRole('link', { name: 'Save', exact: true }).click();
+  expect((await download).suggestedFilename()).toBe('figure_p1_1.png');
+
+  await page.getByRole('button', { name: 'New Exam' }).click();
+  await expect(page.getByText("Timed test generated from this PDF's content.")).toBeVisible();
+  await page.getByRole('button', { name: 'Start Exam' }).click();
+  await page.getByRole('button', { name: 'A. Subtraction' }).click();
+  await page.getByRole('button', { name: 'Finish exam', exact: true }).click();
+  await expect(page.locator('.results-score')).toHaveText('50%');
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await page.getByRole('tab', { name: 'Learn' }).click();
+  await page.getByRole('button', { name: 'Summary Key points' }).click();
+  await page.getByRole('button', { name: 'Generate Summary' }).click();
+  await expect(page.locator('#summary-output strong')).toHaveText('equal');
+
+  await page.goto('/history');
+  await page.getByRole('link', { name: /Scan exercises/ }).click();
+  await page.getByRole('tab', { name: 'Chat', exact: true }).click();
+  await expect(page.locator('#chat-messages strong')).toHaveText('inverse operations');
+  await page.getByRole('button', { name: 'Annotations', exact: true }).click();
+  const drawer = page.getByRole('region', { name: 'Annotations' });
+  await drawer.getByRole('button', { name: 'Repeat phrase', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'OCR', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(second.locator('mark')).toHaveCount(2);
+  await expect(ocr.locator('p').filter({ hasText: 'First Repeat phrase' }).locator('mark')).toHaveCount(0);
+  const removed = page.waitForResponse(response => response.url().endsWith('/annotations') && response.request().method() === 'POST');
+  await drawer.locator('.ann-card').filter({ hasText: 'Repeat phrase' }).getByRole('button', { name: 'Remove highlight' }).click();
+  expect((await removed).ok()).toBe(true);
+  await expect(second.locator('mark')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Close annotations' }).click();
+  await page.getByRole('tab', { name: 'Learn' }).click();
+  await page.getByRole('button', { name: 'Notes Your thoughts' }).click();
+  await expect(page.getByRole('textbox', { name: 'Study notes' })).toHaveValue('> Legacy scan content.');
+  await page.getByRole('tab', { name: 'Learn' }).click();
+  await page.getByRole('button', { name: 'Summary Key points' }).click();
+  await expect(page.locator('#summary-output strong')).toHaveText('equal');
 });
 
 test('Audio and YouTube material reopen with the player, transcript, and saved summary', async ({ page }) => {

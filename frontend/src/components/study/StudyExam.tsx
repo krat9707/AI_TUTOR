@@ -5,7 +5,7 @@ import type { StudyAPI } from '../../api/study';
 import { StudyDialog, useStudyAction } from './StudyControls';
 
 type ExamSettings = { num_questions: number; time_limit: number; difficulty: string };
-type ReaderMode = 'text' | 'audio';
+type ReaderMode = 'text' | 'audio' | 'pdf';
 
 export function StudyExam({ topic, api, open, dismiss, reader }: {
   topic: string; api: StudyAPI; open: boolean; dismiss: () => void; reader?: ReaderMode;
@@ -31,7 +31,7 @@ export function StudyExam({ topic, api, open, dismiss, reader }: {
 
   return <>
     {open && <StudyDialog id="exam-modal" title="New Exam" busy={busy} onClose={() => { setError(''); dismiss(); }}>
-      <p className="sub">{reader ?
+      <p className="sub">{reader === 'pdf' ? "Timed test generated from this PDF's content." : reader ?
         <>Timed test generated from {reader === 'audio' ? 'the audio lecture transcript' : 'your pasted text'}.</> :
         <>Set up your exam for <strong>{topic || 'this topic'}</strong>.</>}</p>
       <form onSubmit={launch}>

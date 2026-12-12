@@ -9,7 +9,6 @@
     "@playwright/test": "1.66.0",
     "gsap": "3.12.5",
     "lucide": "1.89.0",
-    "marked": "9.1.6",
-    "pdfjs-dist": "6.5.438"
+    "marked": "9.1.6"
   }
 }

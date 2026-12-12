@@ -116,7 +116,21 @@ def register_pages(app, database, cookies):
                 filename = study.pdf_filename[len(sid) + 1:]
                 media_url = request.url_for(f"serve_{study.content_type}", sid=sid, filename=filename).path
             if study.content_type == "pdf":
-                return render(request, login, "pdf_session.html", user=user, session=study, pdf_url=media_url)
+                try:
+                    entry = frontend_entry("src/pages/pdf.tsx")
+                except FrontendUnavailable:
+                    return cookies.save(login, PlainTextResponse(
+                        "PDF workspace build missing. Run npm --prefix frontend run build.", status_code=503,
+                    ))
+                pdf = {
+                    "sid": sid,
+                    "topic": study.topic or "PDF Space",
+                    "url": media_url,
+                    "source": study.raw_text or "",
+                    "summary": render_session_markdown(study.summary),
+                    "notes": study.notes or "",
+                }
+                return render(request, login, "pdf_session.html", entry=entry, pdf=pdf)
             if study.content_type in {"audio", "text"}:
                 try:
                     entry = frontend_entry("src/pages/reader.tsx")

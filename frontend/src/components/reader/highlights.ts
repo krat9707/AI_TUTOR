@@ -7,7 +7,8 @@ export const colors = {
 export type Color = keyof typeof colors;
 export type Highlight = { id: number; text: string; color: Color; start?: number; quote?: string };
 export type Selection = { text: string; start: number; quote: string; bounds: DOMRect };
-type Location = { mark: Highlight; start: number; end: number };
+type TextMark = Omit<Highlight, 'color'> & { color: string };
+type Location = { mark: TextMark; start: number; end: number };
 
 export function loadHighlights(key: string): Highlight[] {
   try {
@@ -20,7 +21,7 @@ export function loadHighlights(key: string): Highlight[] {
   }
 }
 
-function locate(mark: Highlight, source: string): Location | undefined {
+function locate(mark: TextMark, source: string): Location | undefined {
   if (typeof mark.quote === 'string' && typeof mark.start === 'number') {
     if (Number.isInteger(mark.start) && mark.start >= 0 && mark.quote &&
         source.slice(mark.start, mark.start + mark.quote.length) === mark.quote) {
@@ -35,7 +36,7 @@ function locate(mark: Highlight, source: string): Location | undefined {
   }
 }
 
-export function withHighlights(html: string, highlights: Highlight[]) {
+export function withHighlights(html: string, highlights: TextMark[]) {
   if (!highlights.length) return html;
   const template = document.createElement('template');
   template.innerHTML = html;

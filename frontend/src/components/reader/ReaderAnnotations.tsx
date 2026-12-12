@@ -1,9 +1,11 @@
 import { Highlighter, Lightbulb, MessageCircle, NotebookPen, PenLine, Trash2, X } from 'lucide-react';
-import { useLayoutEffect, useRef } from 'react';
-import { colors, type Color, type Highlight, type Selection } from './highlights';
+import { useLayoutEffect, useRef, useState } from 'react';
+import type { StudyAPI, TutorReply } from '../../api/study';
+import { StudyMarkdown, useStudyAction } from '../study/StudyControls';
+import { colors, type Color } from './highlights';
 
 export function SelectionToolbar({ selection, explain, chat, addNote, highlight, close }: {
-  selection?: Selection; explain: () => void; chat: () => void; addNote: () => void;
+  selection?: { bounds: DOMRect }; explain: () => void; chat: () => void; addNote: () => void;
   highlight: (color: Color) => void; close: () => void;
 }) {
   const bar = useRef<HTMLDivElement>(null);
@@ -36,8 +38,10 @@ export function SelectionToolbar({ selection, explain, chat, addNote, highlight,
   </div>;
 }
 
-export function AnnotationsDrawer({ items, open, close, jump, remove }: {
-  items: Highlight[]; open: boolean; close: () => void; jump: (id: number) => void; remove: (id: number) => void;
+export function AnnotationsDrawer({ items, open, close, jump, remove, pdf = false, retry }: {
+  items: { id: number; text: string; color: string; page?: number }[];
+  open: boolean; close: () => void; jump: (id: number) => void; remove: (id: number) => void;
+  pdf?: boolean; retry?: () => void;
 }) {
   return <section className={'ann-drawer' + (open ? ' open' : '')} id="ann-drawer" inert={!open} aria-hidden={!open}
     aria-labelledby="annotations-title">
@@ -46,20 +50,49 @@ export function AnnotationsDrawer({ items, open, close, jump, remove }: {
       <button type="button" className="tb-btn" aria-label="Close annotations" onClick={close}><X aria-hidden="true" /></button>
     </div>
     <div className="ann-drawer-body">
+      {retry && <button type="button" className="save-btn" onClick={retry}>Retry saving highlights</button>}
       {items.length ? <>
         <span className="ann-count-lbl">{items.length} annotation{items.length === 1 ? '' : 's'}</span>
         {items.map(item => <div className="ann-card" data-color={item.color} key={item.id}>
-          <button type="button" className="ann-text" title="Jump to highlight" onClick={() => jump(item.id)}>{item.text}</button>
+          <button type="button" className="ann-text" title="Jump to highlight" onClick={() => jump(item.id)}>
+            {pdf && item.text.length > 120 ? item.text.slice(0, 120) + '…' : item.text}
+          </button>
           <div className="ann-footer">
-            <span className="ann-color-badge">{item.color}</span>
+            <span className="ann-color-badge">{item.color}{item.page ? ' · p.' + item.page : ''}</span>
             <button type="button" className="ann-del" aria-label="Remove highlight" title="Remove highlight"
               onClick={() => remove(item.id)}><Trash2 aria-hidden="true" /></button>
           </div>
         </div>)}
       </> : <div className="ann-empty">
         <Highlighter aria-hidden="true" /><div>No annotations yet</div>
-        <div className="ann-empty-hint">Select text → Highlight</div>
+        <div className="ann-empty-hint">{pdf ? 'Select text in the PDF and click Highlight' : 'Select text → Highlight'}</div>
       </div>}
+    </div>
+  </section>;
+}
+
+export function useReaderExplanation(api: StudyAPI) {
+  const [open, setOpen] = useState(false);
+  const [reply, setReply] = useState<TutorReply>();
+  const { busy, run } = useStudyAction(result => setReply({ result }));
+  function explain(text: string) {
+    if (busy) return;
+    setReply(undefined);
+    setOpen(true);
+    void run(async () => setReply(await api.post<TutorReply>('text_explain', { text })));
+  }
+  return { open, reply, explain, close: () => setOpen(false) };
+}
+
+export function ReaderExplanation({ open, reply, close }: ReturnType<typeof useReaderExplanation>) {
+  return <section className={'explain-overlay' + (open ? ' open' : '')} inert={!open} aria-hidden={!open}
+    aria-labelledby="explain-heading">
+    <div className="explain-header">
+      <span id="explain-heading"><Lightbulb aria-hidden="true" />Explanation</span>
+      <button type="button" className="tb-btn" aria-label="Close explanation" onClick={close}><X aria-hidden="true" /></button>
+    </div>
+    <div className="explain-body" aria-live="polite">
+      {reply ? <StudyMarkdown id="explain-text" className="" html={reply.result_html} text={reply.result} /> : 'Explaining…'}
     </div>
   </section>;
 }

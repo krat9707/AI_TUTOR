@@ -96,8 +96,8 @@ export function StudyNotes({ initial, api, toast }: { initial: string; api: Stud
   </>;
 }
 
-export function NotesEditor({ draft, setDraft, reader = false }: {
-  draft: string; setDraft: (value: string) => void; reader?: boolean;
+export function NotesEditor({ draft, setDraft, reader = false, placeholder }: {
+  draft: string; setDraft: (value: string) => void; reader?: boolean; placeholder?: string;
 }) {
   const [preview, setPreview] = useState(false);
   const textarea = useRef<HTMLTextAreaElement>(null);
@@ -126,8 +126,8 @@ export function NotesEditor({ draft, setDraft, reader = false }: {
       </div>}
     </div>
     <textarea id="notes-ta" className="notes-ta" ref={textarea} value={draft} hidden={preview} aria-label="Study notes"
-      placeholder={reader ? 'Type notes here, or highlight text → Add to notes…' :
-        'Jot down your notes here… your thoughts, key takeaways, questions to revisit.'}
+      placeholder={placeholder ?? (reader ? 'Type notes here, or highlight text → Add to notes…' :
+        'Jot down your notes here… your thoughts, key takeaways, questions to revisit.')}
       onChange={event => setDraft(event.target.value)} />
     {preview && <StudyMarkdown id="notes-preview" className="notes-preview" html={studyPreview(draft)} text={draft} />}
   </div>;

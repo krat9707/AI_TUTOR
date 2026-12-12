@@ -2,7 +2,9 @@ import { CirclePause, CirclePlay, Info, Pause, Play, Volume2, VolumeX } from 'lu
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import type { Toast } from '../study/StudyControls';
 
-export function ListenButton({ reader, toast }: { reader: RefObject<HTMLElement | null>; toast: Toast }) {
+export function ListenButton({ reader, toast, prepare }: {
+  reader: RefObject<HTMLElement | null>; toast: Toast; prepare?: () => void;
+}) {
   const speech = useRef<SpeechSynthesisUtterance | null>(null);
   const [playing, setPlaying] = useState(false);
 
@@ -31,6 +33,7 @@ export function ListenButton({ reader, toast }: { reader: RefObject<HTMLElement 
       setPlaying(false);
       return;
     }
+    prepare?.();
     const text = reader.current?.innerText.trim();
     if (!text) { toast('No text to read'); return; }
     const utterance = new SpeechSynthesisUtterance(text);

@@ -70,7 +70,7 @@ class StudyWorkflowTests(unittest.TestCase):
         self.assertEqual(client.get("/api/user/stats").status_code, 401)
         self.register_student(client)
         for kind, marker in (("topic", 'id="study-root"'), ("youtube", 'id="study-root"'),
-                             ("chat", 'id="chat-root"'), ("pdf", "pdf_session.js"),
+                             ("chat", 'id="chat-root"'), ("pdf", 'id="pdf-root"'),
                              ("audio", 'data-reader="audio"'), ("text", 'data-reader="text"')):
             with self.subTest(kind=kind):
                 result = client.post("/api/session/create", json={"topic": "Algebra", "content_type": kind})
