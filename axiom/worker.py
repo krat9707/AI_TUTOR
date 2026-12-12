@@ -130,7 +130,9 @@ def process_once(database: Database, upload_dir: str, job_id: str | None = None,
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--once", action="store_true", help="Process at most one available job")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--once", action="store_true", help="Process at most one available job")
+    mode.add_argument("--queue-status", action="store_true", help="Print aggregate queue status as JSON without processing jobs")
     args = parser.parse_args()
     load_dotenv()
     root = Path(__file__).resolve().parent.parent
@@ -144,6 +146,9 @@ def main():
     storage = None
     try:
         assert_current(database.engine)
+        if args.queue_status:
+            print(json.dumps(jobs.queue_status(database)))
+            return
         Path(uploads).mkdir(parents=True, exist_ok=True)
         storage = make_storage(uploads, storage_options())
         if args.once:

@@ -42,6 +42,7 @@ Ship an industry-grade AI tutor with a documented architecture, tested learner w
 
 - The same container image packages the ASGI web process, ingestion worker, migration CLI, and frontend. CI includes an image build and runtime check. The staging runbook covers process startup, health probes, ingress, and persistent avatar storage.
 - The loopback staging test uses the production app settings with real HTTPS and PostgreSQL certificate verification. It checks the anonymous ingress flow, Google authorization redirect and cancellation, and avatar persistence across restart.
+- The worker CLI reports ready uploads, retry delays, running jobs, and expired leases from a read-only database snapshot.
 - The remaining staging gates are deploying to a designated environment, signing in with a real test OAuth client, using hosted PostgreSQL over verified TLS, verifying a real bucket with scoped workload access, and timing backup and restore against representative data volume.
 
 ## Working agreement

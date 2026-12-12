@@ -5,7 +5,7 @@ from datetime import timedelta
 from pathlib import Path
 from uuid import uuid4
 
-from sqlalchemy import and_, or_, select, text, update
+from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.orm import Session
 
 from ..database import Database
@@ -90,6 +90,30 @@ def _write_lock(db: Session):
     # uses row locks and SKIP LOCKED so independent consumers can proceed.
     if db.get_bind().dialect.name == "sqlite":
         db.execute(text("BEGIN IMMEDIATE"))
+
+
+def queue_status(database: Database) -> dict:
+    """Read an aggregate snapshot of active jobs for the operator CLI."""
+    now = utc_now()
+    queued = IngestionJob.status == "queued"
+    running = IngestionJob.status == "running"
+    ready = and_(queued, IngestionJob.available_at <= now)
+    query = select(
+        func.count().filter(ready),
+        func.count().filter(queued, IngestionJob.available_at > now),
+        func.count().filter(running),
+        func.count().filter(running, IngestionJob.lease_until <= now),
+        func.min(IngestionJob.available_at).filter(ready),
+    ).where(IngestionJob.status.in_(ACTIVE))
+    with database.session() as db:
+        ready_count, delayed_count, running_count, expired_count, oldest_ready = db.execute(query).one()
+    return {
+        "queued_ready": ready_count,
+        "queued_delayed": delayed_count,
+        "running": running_count,
+        "expired_leases": expired_count,
+        "oldest_ready_seconds": int((now - oldest_ready).total_seconds()) if oldest_ready is not None else None,
+    }
 
 
 def claim(database: Database, job_id: str | None = None) -> Claim | None:

@@ -1,4 +1,5 @@
 """Synthetic end-to-end queue tests and lease/fencing regressions."""
+import json
 import os
 import re
 import threading
@@ -150,6 +151,35 @@ class IngestionTests(unittest.TestCase):
                                 capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.status(job_id).json()["status"], "succeeded")
+
+    def test_queue_status_cli_reports_counts_without_processing_jobs(self):
+        self.enqueue(b"Replaced source")
+        ready = self.enqueue(b"Ready source")
+        delayed, running, expired = [
+            self.enqueue(b"Separate upload", sid=self.create(self.client, self.headers)) for _ in range(3)
+        ]
+        self.assertIsNotNone(jobs.claim(self.worker, running))
+        self.assertIsNotNone(jobs.claim(self.worker, expired))
+        now = utc_now()
+        with self.worker.transaction() as session:
+            session.get(IngestionJob, ready).available_at = now - timedelta(seconds=90)
+            session.get(IngestionJob, delayed).available_at = now + timedelta(hours=1)
+            session.get(IngestionJob, expired).lease_until = now
+
+        unused_uploads = self.root / "unused-uploads"
+        env = {**os.environ, "DATABASE_URL": str(self.worker.engine.url), "AXIOM_ENV": "development",
+               "AXIOM_UPLOAD_DIR": str(unused_uploads), "AXIOM_S3_BUCKET": "fixture-unused-bucket"}
+        result = subprocess.run([sys.executable, "-m", "axiom.worker", "--queue-status"], env=env,
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        snapshot = json.loads(result.stdout)
+        self.assertGreaterEqual(snapshot.pop("oldest_ready_seconds"), 90)
+        self.assertEqual(snapshot, {"queued_ready": 1, "queued_delayed": 1, "running": 2, "expired_leases": 1})
+        self.assertFalse(unused_uploads.exists())
+        self.assertTrue(self.staged_path(ready).is_file())
+        with self.worker.session() as session:
+            self.assertEqual(session.get(IngestionJob, ready).attempts, 0)
+            self.assertEqual(session.get(IngestionJob, expired).lease_until, now)
 
     def test_spool_reconciliation_retains_active_job_inputs(self):
         cancelled = self.enqueue(b"Cancelled fixture")

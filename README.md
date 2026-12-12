@@ -121,6 +121,14 @@ The relational transfer command `poetry run python -m axiom.migrations copy-sqli
 
 Web and worker must point to the same database. PDF, text, audio, and YouTube jobs report durable status, use renewable leases and bounded retries, and publish against the current source revision. The owning account can reopen a pending session to follow progress. YouTube quota failures can be retried from the same session after updating the Supadata key.
 
+Inspect the queue from a shell with the worker's database configuration.
+
+```sh
+poetry run python -m axiom.worker --queue-status
+```
+
+The read-only command reports ready uploads, jobs in retry delay, and running jobs. `expired_leases` is a subset of `running`. `oldest_ready_seconds` measures how long the oldest ready upload has been eligible to run and is `null` when the ready queue is empty. The snapshot uses the database alone and contains aggregate counts and timing.
+
 ### Study media storage
 
 By default, both processes use the same `AXIOM_UPLOAD_DIR`, which defaults to `uploads/`. Separate hosts can use the same private bucket and prefix with independent local cache directories.

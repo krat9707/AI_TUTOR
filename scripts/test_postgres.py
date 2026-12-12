@@ -160,6 +160,9 @@ class PostgresTests(unittest.TestCase):
 
         with database.transaction() as lock_holder:
             lock_holder.get(IngestionJob, expired_id, with_for_update=True)
+            queue = jobs.queue_status(database)
+            self.assertEqual((queue["queued_ready"], queue["running"], queue["expired_leases"]), (1, 1, 1))
+            self.assertGreaterEqual(queue["oldest_ready_seconds"], 0)
             with (
                 patch("axiom.ai.retrieval.embedding_models", return_value={}),
                 patch("axiom.services.audio_ingestion.transcribe_audio", return_value=lesson),
@@ -175,6 +178,8 @@ class PostgresTests(unittest.TestCase):
                 self.assertEqual(session.get(IngestionJob, expired_id).status, "running")
 
         self.assertFalse(process_once(database, uploads))
+        self.assertEqual(jobs.queue_status(database), {"queued_ready": 0, "queued_delayed": 0, "running": 0,
+                                                       "expired_leases": 0, "oldest_ready_seconds": None})
         with database.session() as session:
             expired = session.get(IngestionJob, expired_id)
             self.assertEqual((expired.status, expired.error_code), ("failed", "attempts_exhausted"))
