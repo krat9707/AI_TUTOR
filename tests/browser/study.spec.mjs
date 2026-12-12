@@ -1147,6 +1147,10 @@ test('YouTube transcript timestamps seek and concept tabs preserve the active wo
   await expect(concept.getByText(/Could not generate explanation/)).toBeVisible();
   await concept.getByRole('button', { name: /Retry/ }).click();
   await expect(concept.locator('strong')).toHaveText('same operation');
+  await expect(concept.getByRole('heading', { name: 'Definition' })).toBeVisible();
+  await expect(concept.getByRole('listitem')).toHaveText('Subtract 3 from both sides of x + 3 = 7.');
+  await expect(concept.getByRole('heading', { name: 'Key Takeaway' })).toBeVisible();
+  await expect(concept).not.toContainText('{"explanation"');
   await page.getByRole('tab', { name: 'Chat', exact: true }).click();
   await page.getByRole('tab', { name: 'Inverse operations' }).click();
   await expect(concept.locator('strong')).toHaveText('same operation');

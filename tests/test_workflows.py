@@ -209,6 +209,35 @@ class StudyWorkflowTests(unittest.TestCase):
         self.assertEqual(chat["result"], reply)
         self.assertIn("&lt;script&gt;example()&lt;/script&gt;", chat["result_html"])
 
+    def test_youtube_concept_explanations_render_markdown_and_structured_replies(self):
+        client = self.client_for()
+        self.register_student(client)
+        sid = client.post("/api/session/create", json={"topic": "Algebra", "content_type": "youtube"}).json()["sid"]
+        url = f"/api/session/{sid}/explain_concept"
+        plain = "## Definition\n\nUse **inverse operations**."
+        wrapped = "```json\n" + json.dumps({"explanation": plain}) + "\n```"
+        structured = json.dumps({"concept": "Variables", "explanation": {
+            "definition": "A **variable** represents a value.",
+            "examples": ["Solve for x."],
+            "keyTakeaway": "<script>example()</script>",
+        }})
+        for provider_reply in (plain, wrapped, structured):
+            with self.subTest(provider_reply=provider_reply), patch.object(
+                StudyAssistantHandler, "run_tutor_prompt", return_value=provider_reply,
+            ):
+                response = client.post(url, json={"concept": "Variables"})
+                self.assertEqual(response.status_code, 200, response.text)
+                data = response.json()
+                html = data["explanation_html"]
+                self.assertIn("<h2>Definition</h2>", html)
+                self.assertIn("<strong>", html)
+                if provider_reply == structured:
+                    self.assertIn("<li>Solve for x.</li>", html)
+                    self.assertIn("<h2>Key Takeaway</h2>", html)
+                    self.assertIn("&lt;script&gt;example()&lt;/script&gt;", html)
+                else:
+                    self.assertEqual(data["explanation"], plain)
+
     def test_threaded_chat_renders_replies_and_keeps_raw_conversation(self):
         client = self.client_for()
         self.register_student(client)

@@ -15,6 +15,11 @@ from .errors import ServiceError
 from .tutoring import build_handler
 
 log = logging.getLogger(__name__)
+_explanation_fence = re.compile(
+    r"(?P<fence>`{3,}|~{3,})[ \t]*(?P<language>json|markdown|md)?[ \t]*\r?\n"
+    r"(?P<body>.*?)\r?\n[ \t]*(?P=fence)[ \t]*",
+    re.IGNORECASE | re.DOTALL,
+)
 
 
 @dataclass(frozen=True)
@@ -143,9 +148,55 @@ def explain_concept(ctx, data):
         "concept_explanation", concept=concept, topic=study.topic or "the subject",
         knowledge_level=study.knowledge_lvl or "intermediate", content=content,
     )
-    result = handler.run_tutor_prompt(prompt)
+    result = _concept_markdown(handler.run_tutor_prompt(prompt))
+    if not result:
+        raise ServiceError("The tutor returned an empty explanation. Please retry.", 422)
     return {"ok": True, "concept": concept, "explanation": result,
             "explanation_html": render_session_markdown(result)}
+
+
+def _concept_markdown(reply):
+    """Extract the prose from a model reply that came back as a JSON object."""
+    text = reply.strip()
+    if (fenced := _explanation_fence.fullmatch(text)) is not None:
+        body = fenced["body"].strip()
+        if not body.startswith("{") and (fenced["language"] or "").lower() != "json":
+            return text
+        text = body
+    elif not text.startswith("{"):
+        return text
+
+    try:
+        fields = json.loads(text)
+    except ValueError:
+        raise ServiceError("The tutor returned an unreadable explanation. Please retry.", 422) from None
+    if not isinstance(fields, dict):
+        raise ServiceError("The tutor returned an unreadable explanation. Please retry.", 422)
+
+    body_fields = {"explanation", "markdown", "content", "text", "answer"}
+    fields = {key: value for key, value in fields.items() if key.casefold() not in {"concept", "title", "topic"}}
+    if len(fields) == 1:
+        key, value = next(iter(fields.items()))
+        if key.casefold() in body_fields and isinstance(value, dict):
+            fields = value
+
+    blocks = []
+    for key, value in fields.items():
+        if isinstance(value, str):
+            body = value.strip()
+        elif isinstance(value, list):
+            body = "\n".join(f"- {item.strip()}" for item in value if isinstance(item, str) and item.strip())
+        else:
+            continue
+        if not body:
+            continue
+        if key.casefold() not in body_fields:
+            title = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", key)
+            title = " ".join(title.replace("_", " ").split()).title()
+            if title:
+                body = f"## {title}\n\n{body}"
+        blocks.append(body)
+    return "\n\n".join(blocks)
 
 
 def exam(ctx, data):

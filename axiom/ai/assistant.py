@@ -66,6 +66,8 @@ class StudyAssistantHandler:
                 c = resp.content
                 if isinstance(c, str):
                     return c.strip()
+                if isinstance(c, dict):
+                    return json.dumps(c, ensure_ascii=False)
                 if isinstance(c, list):
                     parts = []
                     for block in c:

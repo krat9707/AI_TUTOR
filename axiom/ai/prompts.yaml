@@ -224,6 +224,8 @@ prompts:
       details. Mention a common misconception if it helps. Close with a
       short Key Takeaway. Use the supplied material as the primary
       reference and aim for 150–300 words.
+      Return Markdown directly. Use short headings such as Example and
+      Key Takeaway, and use bold or lists when they improve readability.
 
       Source material:
       {content}

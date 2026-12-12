@@ -100,6 +100,13 @@ def fixture_transcript(video_id, personal_key):
 def fixture_tutor_prompt(prompt):
     if "Identify the key concepts" in prompt:
         return json.dumps(["Inverse operations", "Equivalent equations"])
+    if "Explain Inverse operations to a" in prompt:
+        explanation = {
+            "explanation": "## Definition\n\nUse the **same operation** on both sides.",
+            "example": ["Subtract 3 from both sides of x + 3 = 7."],
+            "key_takeaway": "Keep the equation balanced.",
+        }
+        return "```json\n" + json.dumps(explanation) + "\n```"
     if "Divide the text into sections" in prompt:
         return json.dumps([{"title": "Check the solution", "summary": "Substitute into the original equation.",
                             "start_snippet": "Check the solution by substituting the value"}])
