@@ -129,6 +129,8 @@ poetry run python -m axiom.worker --queue-status
 
 The read-only command reports ready uploads, jobs in retry delay, and running jobs. `expired_leases` is a subset of `running`. `oldest_ready_seconds` measures how long the oldest ready upload has been eligible to run and is `null` when the ready queue is empty. The snapshot uses the database alone and contains aggregate counts and timing.
 
+The standalone worker finishes its current import when it receives `SIGTERM`, then exits and leaves later jobs queued. Set the deployment's stop grace period to accommodate active imports. If the platform force-stops the process before the import finishes, another worker can recover the job after its lease expires, within the job's retry budget. [Docker container stop](https://docs.docker.com/reference/cli/docker/container/stop/)
+
 ### Study media storage
 
 By default, both processes use the same `AXIOM_UPLOAD_DIR`, which defaults to `uploads/`. Separate hosts can use the same private bucket and prefix with independent local cache directories.

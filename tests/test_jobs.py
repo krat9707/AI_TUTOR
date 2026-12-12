@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import select as io_select
 import threading
 import subprocess
 import sys
@@ -11,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from textwrap import dedent
 from unittest.mock import patch
 
 from sqlalchemy import select
@@ -151,6 +153,48 @@ class IngestionTests(unittest.TestCase):
                                 capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.status(job_id).json()["status"], "succeeded")
+
+    @unittest.skipUnless(os.name == "posix", "Requires delivery of SIGTERM to the worker process")
+    def test_worker_sigterm_finishes_active_import_and_leaves_next_job_queued(self):
+        active = self.enqueue(b"Current upload")
+        next_sid = self.create(self.client, self.headers)
+        queued = self.enqueue(b"Next upload", sid=next_sid)
+        program = dedent("""\
+            import sys
+            from axiom import worker
+
+            prepare_document = worker.prepare_document
+
+            def wait_to_prepare(*args):
+                print("Preparing upload", flush=True)
+                sys.stdin.readline()
+                return prepare_document(*args)
+
+            worker.prepare_document = wait_to_prepare
+            worker.main()
+            """)
+        env = {**os.environ, "DATABASE_URL": str(self.worker.engine.url), "AXIOM_ENV": "development",
+               "AXIOM_UPLOAD_DIR": str(self.uploads), "AXIOM_S3_BUCKET": "", "PYTHON_DOTENV_DISABLED": "1"}
+        with subprocess.Popen([sys.executable, "-c", program], env=env, text=True,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as worker:
+            try:
+                readable, _, _ = io_select.select([worker.stdout], [], [], 15)
+                self.assertTrue(readable, "The worker did not reach document preparation")
+                self.assertEqual(worker.stdout.readline().strip(), "Preparing upload")
+                self.assertEqual(self.status(active).json()["status"], "running")
+                worker.terminate()
+                _, stderr = worker.communicate(input="\n", timeout=15)
+                self.assertEqual(worker.returncode, 0, stderr)
+            finally:
+                if worker.poll() is None:
+                    worker.kill()
+
+        self.assertEqual(self.status(active).json()["status"], "succeeded")
+        self.assertEqual(self.status(queued, sid=next_sid).json()["status"], "queued")
+        self.assertFalse(self.staged_path(active).exists())
+        self.assertTrue(self.staged_path(queued).is_file())
+        self.assertTrue(process_once(self.worker, str(self.uploads), queued))
+        self.assertEqual(self.status(queued, sid=next_sid).json()["status"], "succeeded")
 
     def test_queue_status_cli_reports_counts_without_processing_jobs(self):
         self.enqueue(b"Replaced source")

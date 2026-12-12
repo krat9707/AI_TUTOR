@@ -3,6 +3,7 @@ import argparse
 import json
 import logging
 import os
+import signal
 import threading
 import time
 from contextlib import ExitStack
@@ -155,16 +156,27 @@ def main():
             process_once(database, uploads, storage=storage)
             sweep_terminal_inputs(database, storage)
             return
-        next_sweep = 0.0
-        while True:
-            if time.monotonic() >= next_sweep:
-                try:
-                    sweep_terminal_inputs(database, storage)
-                except StorageUnavailable:
-                    log.warning("Staged source reconciliation deferred")
-                next_sweep = time.monotonic() + 60
-            if not process_once(database, uploads, storage=storage):
-                time.sleep(1)
+
+        stopping = False
+
+        def request_stop(_signal, _frame):
+            nonlocal stopping
+            stopping = True
+
+        previous_handler = signal.signal(signal.SIGTERM, request_stop)
+        try:
+            next_sweep = 0.0
+            while not stopping:
+                if time.monotonic() >= next_sweep:
+                    try:
+                        sweep_terminal_inputs(database, storage)
+                    except StorageUnavailable:
+                        log.warning("Staged source reconciliation deferred")
+                    next_sweep = time.monotonic() + 60
+                if not stopping and not process_once(database, uploads, storage=storage):
+                    time.sleep(1)
+        finally:
+            signal.signal(signal.SIGTERM, previous_handler)
     except KeyboardInterrupt:
         pass
     finally:
