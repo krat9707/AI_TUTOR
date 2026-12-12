@@ -1,51 +1,6 @@
 import { useState } from 'react';
 
-export type Question = {
-  question: string;
-  options: string[];
-  correct: number;
-  explanation: string;
-};
-
-function correctIndex(answer: unknown, options: string[]) {
-  const text = String(answer ?? '').trim();
-  if (!text) return -1;
-  const letter = text.match(/^([a-d])(?:[.)]|$)/i);
-  if (letter) return letter[1].toUpperCase().charCodeAt(0) - 65;
-  if (/^[0-3]$/.test(text)) return Number(text);
-  const match = text.toLowerCase();
-  const exact = options.findIndex(option => option.toLowerCase() === match);
-  return exact >= 0 ? exact : options.findIndex(option => {
-    const candidate = option.toLowerCase();
-    return candidate.includes(match) || match.includes(candidate);
-  });
-}
-
-export function parseQuiz(text: string): Question[] {
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    const array = text.match(/\[[\s\S]*\]/);
-    if (!array) return [];
-    try {
-      value = JSON.parse(array[0]);
-    } catch {
-      return [];
-    }
-  }
-  if (!Array.isArray(value)) return [];
-  return value.flatMap(item => {
-    if (typeof item?.question !== 'string' || !Array.isArray(item.options) ||
-      !item.options.length || !item.options.every((option: unknown) => typeof option === 'string')) return [];
-    return [{
-      question: item.question,
-      options: item.options,
-      correct: correctIndex(item.answer ?? item.correct_answer, item.options),
-      explanation: typeof item.explanation === 'string' ? item.explanation : '',
-    }];
-  });
-}
+import type { Question } from '../api/questions';
 
 export function ChatQuiz({ questions, busy, explain, onResults, onProgress }: {
   questions: Question[];

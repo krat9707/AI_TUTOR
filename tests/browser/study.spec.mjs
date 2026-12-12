@@ -623,3 +623,119 @@ test('Standalone chat quizzes support explanation, scoring, retry, and saved his
   await expect(page.locator('.bubble-ai strong')).toHaveText('inverse operations');
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
 });
+
+test('Topic study restores tutor replies and notes and supports practice and timed exams', async ({ page }) => {
+  const headers = await register(page);
+  const sid = await createSession(page, headers, 'Equations', 'topic');
+  await page.goto('/session/' + sid);
+
+  const tab = name => page.getByRole('tab', { name, exact: true });
+  const chat = page.getByRole('tabpanel', { name: 'Chat' });
+  await expect(chat).toContainText("I'm your AI tutor for Equations");
+  const tutor = page.waitForRequest(request => request.url().endsWith('/tutor'));
+  await chat.getByRole('button', { name: 'Explain the basics' }).click();
+  expect((await tutor).postDataJSON()).toEqual({ question: 'Explain the basics', context: '' });
+  await expect(chat.locator('.msg-bub strong').last()).toHaveText('inverse operations');
+
+  await tab('Notes').click();
+  const note = '## Review\n\nUse **subtraction**.';
+  const draft = page.getByLabel('Study notes');
+  await draft.fill('## Review\n\nUse subtraction.');
+  await draft.evaluate(input => {
+    const start = input.value.indexOf('subtraction');
+    input.setSelectionRange(start, start + 'subtraction'.length);
+  });
+  await page.getByRole('button', { name: 'Bold', exact: true }).click();
+  await expect(draft).toHaveValue(note);
+  await page.getByRole('button', { name: 'Preview', exact: true }).click();
+  await expect(page.locator('#notes-preview strong')).toHaveText('subtraction');
+  await page.getByRole('button', { name: 'Save Notes' }).click();
+  await expect(page.getByText('Saved!', { exact: true })).toBeVisible();
+
+  await tab('Quiz').click();
+  await page.getByRole('button', { name: '10 Qs' }).click();
+  const quiz = page.waitForRequest(request => request.url().endsWith('/quiz'));
+  await page.getByRole('button', { name: 'Generate Quiz' }).click();
+  expect((await quiz).postDataJSON()).toEqual({ num_questions: 10, difficulty: 'intermediate' });
+  const correct = page.getByRole('button', { name: 'A. Subtraction' });
+  await page.getByRole('button', { name: 'B. Multiplication' }).click();
+  await expect(correct).toHaveClass(/correct/);
+  await expect(page.getByText('They are inverse operations.')).toBeVisible();
+
+  const exam = page.locator('#exam-screen');
+  async function startExam() {
+    await page.getByRole('button', { name: 'New Exam', exact: true }).click();
+    await page.getByLabel('Questions').selectOption('10');
+    await page.getByLabel('Time limit').selectOption('15');
+    await page.getByLabel('Difficulty').selectOption('easy');
+    const request = page.waitForRequest(candidate => candidate.url().endsWith('/exam'));
+    await page.getByRole('button', { name: 'Start Exam', exact: true }).click();
+    expect((await request).postDataJSON()).toEqual({ num_questions: 10, time_limit: 15, difficulty: 'easy' });
+    await expect(exam.getByText('Question 1 of 2')).toBeVisible();
+  }
+
+  await startExam();
+  await exam.getByRole('button', { name: 'A. Subtraction' }).click();
+  await exam.getByRole('button', { name: 'Next' }).click();
+  await exam.getByRole('button', { name: 'Previous' }).click();
+  await expect(exam.getByRole('button', { name: 'A. Subtraction' })).toHaveAttribute('aria-pressed', 'true');
+  await exam.getByRole('button', { name: 'Next' }).click();
+  await exam.getByRole('button', { name: 'Finish Exam' }).click();
+  await expect(exam.getByText('50%', { exact: true })).toBeVisible();
+  await exam.getByRole('button', { name: 'Close Exam', exact: true }).last().click();
+  await expect(exam).toBeHidden();
+
+  await page.clock.install();
+  await startExam();
+  await page.clock.fastForward(15 * 60_000 + 2000);
+  await expect(exam.getByText('0%', { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(chat.locator('.msg-bub strong').last()).toHaveText('inverse operations');
+  await tab('Notes').click();
+  await expect(draft).toHaveValue(note);
+});
+
+test('YouTube transcript timestamps seek and concept tabs preserve the active workspace', async ({ page }) => {
+  const headers = await register(page);
+  const sid = await createSession(page, headers, 'Equations lecture', 'youtube');
+  const base = '/api/session/' + sid;
+  const attached = await page.request.post(base + '/add_youtube', {
+    headers, data: { url: 'https://youtu.be/dQw4w9WgXcQ' },
+  });
+  await expect(attached).toBeOK();
+  const { job_id } = await attached.json();
+  await expect.poll(async () => (await (await page.request.get(base + '/ingestion/' + job_id)).json()).status).toBe('succeeded');
+  await page.route('https://www.youtube.com/embed/**', route => route.fulfill({
+    contentType: 'text/html',
+    body: '<p id="received"></p><script>window.addEventListener("message", event => {document.querySelector("p").textContent = event.data});</script>',
+  }));
+  await page.goto('/session/' + sid);
+  const transcript = page.locator('#transcript-list');
+  await expect(transcript.locator('.tr-item')).toHaveCount(2);
+  await expect(transcript.locator('.tr-item').first()).toContainText('same operation on each side');
+  await transcript.getByRole('button', { name: /0:32/ }).click();
+  await expect(page.frameLocator('#yt-iframe').locator('#received')).toHaveText(
+    JSON.stringify({ event: 'command', func: 'seekTo', args: [32, true] }),
+  );
+  await expect(transcript.getByRole('button', { name: /0:32/ })).toHaveClass(/active/);
+
+  await page.getByRole('button', { name: 'Key Concepts', exact: true }).click();
+  await page.getByRole('button', { name: 'Extract Key Concepts' }).click();
+  await page.route('**/explain_concept', route => route.fulfill({
+    status: 503, json: { ok: false, error: 'Please retry.' },
+  }), { times: 1 });
+  await transcript.getByRole('button', { name: 'Inverse operations' }).click();
+  const concept = page.getByRole('tabpanel', { name: 'Inverse operations' });
+  await expect(concept.getByText(/Could not generate explanation/)).toBeVisible();
+  await concept.getByRole('button', { name: /Retry/ }).click();
+  await expect(concept.locator('strong')).toHaveText('same operation');
+  await page.getByRole('tab', { name: 'Chat', exact: true }).click();
+  await page.getByRole('tab', { name: 'Inverse operations' }).click();
+  await expect(concept.locator('strong')).toHaveText('same operation');
+  await page.getByRole('button', { name: 'Close Inverse operations' }).click();
+  await expect(page.getByRole('tab', { name: 'Chat', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await page.getByRole('button', { name: 'Supadata key', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Supadata key' }).getByLabel('Supadata API key').fill('browser-fixture-test-key');
+  await page.getByRole('button', { name: 'Save key', exact: true }).click();
+  await expect(page.getByText('API key saved.')).toBeVisible();
+});

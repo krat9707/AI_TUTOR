@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import re
 import sqlite3
 import unittest
 from contextlib import closing
@@ -68,7 +69,7 @@ class StudyWorkflowTests(unittest.TestCase):
         self.assertEqual(client.get("/dashboard").headers["location"], "/login")
         self.assertEqual(client.get("/api/user/stats").status_code, 401)
         self.register_student(client)
-        for kind, marker in (("topic", 'id="panel-chat"'), ("youtube", 'id="panel-chat"'),
+        for kind, marker in (("topic", 'id="study-root"'), ("youtube", 'id="study-root"'),
                              ("chat", 'id="chat-root"'), ("pdf", "pdf_session.js"),
                              ("audio", "Audio file not available."), ("text", 'id="listen-btn"')):
             with self.subTest(kind=kind):
@@ -197,9 +198,10 @@ class StudyWorkflowTests(unittest.TestCase):
             chat = client.post(f"{url}/tutor", json={"question": "Explain x"}).json()
 
         page = client.get(f"/session/{sid}").text
-        self.assertIn("<h2>Main ideas</h2>", page)
-        self.assertIn("<h2>Tutor reply</h2>", page)
-        self.assertIn('<pre><code class="language-python">x = 3', page)
+        data = json.loads(re.search(r'<script id="study-data" type="application/json">(.*?)</script>', page).group(1))
+        self.assertIn("<h2>Main ideas</h2>", data["summary"])
+        self.assertIn("<h2>Tutor reply</h2>", data["messages"][-1]["html"])
+        self.assertIn('<pre><code class="language-python">x = 3', data["summary"])
         self.assertNotIn("```markdown", page)
         self.assertNotIn("<script>example()</script>", page)
         self.assertEqual(generated["result"], summary)

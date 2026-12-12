@@ -1,7 +1,8 @@
 import { ArrowUp, Paperclip, Sparkles, SquareCheck } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { ChatRequestError, type ChatAPI, type Message, type SavedMessage, type Thread } from '../api/chat';
-import { ChatQuiz, parseQuiz, type Question } from './ChatQuiz';
+import { parseQuiz, type Question } from '../api/questions';
+import { ChatQuiz } from './ChatQuiz';
 
 type Entry =
   | { kind: 'user'; text: string; saved?: boolean }

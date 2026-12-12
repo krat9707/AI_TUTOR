@@ -56,9 +56,19 @@ def deny_network(*args, **kwargs):
 def fixture_transcript(video_id, personal_key):
     if video_id == "fixtureYT02" and not personal_key:
         raise RuntimeError("QUOTA_EXHAUSTED")
-    return {"content": [{"text": "An equation balances both sides.", "offset": 2400}]}, (
+    return {"content": [
+        {"text": "An equation balances both sides.", "offset": 2400},
+        {"text": "Perform the same operation on each side.", "offset": 9000},
+        {"text": "Isolate the variable.", "offset": 32000},
+    ]}, (
         "user" if personal_key else "pool"
     )
+
+
+def fixture_tutor_prompt(prompt):
+    if "Identify the key concepts" in prompt:
+        return json.dumps(["Inverse operations", "Equivalent equations"])
+    return "Apply the **same operation** to both sides."
 
 
 def fixture_storage(stack):
@@ -94,6 +104,8 @@ def main():
                                   return_value="## Main idea\n\nKeep both sides **equal**."))
         stack.enter_context(patch("axiom.ai.assistant.StudyAssistantHandler.get_tutoring",
                                   return_value="Use **inverse operations**."))
+        stack.enter_context(patch("axiom.ai.assistant.StudyAssistantHandler.run_tutor_prompt",
+                                  side_effect=fixture_tutor_prompt))
         stack.enter_context(patch("axiom.ai.assistant.StudyAssistantHandler.generate_quiz",
                                   return_value=json.dumps([
                                       {"question": "Which operation undoes addition?",

@@ -1,5 +1,6 @@
 """Learner pages rendered directly by the ASGI application."""
 
+import re
 from urllib.parse import quote
 
 from fastapi import Request
@@ -14,7 +15,7 @@ from .frontend import FrontendUnavailable, frontend_entry
 from .markdown import render_session_markdown
 from .models import Interaction, StudySession
 from .security import csrf_token
-from .services import accounts, history as study_history, sessions
+from .services import accounts, history as study_history, sessions, youtube
 from .services.errors import ServiceError
 
 
@@ -118,9 +119,34 @@ def register_pages(app, database, cookies):
                 return render(request, login, "pdf_session.html", user=user, session=study, pdf_url=media_url)
             if study.content_type in {"audio", "text"}:
                 return render(request, login, "reader.html", user=user, session=study, audio_url=media_url)
+            try:
+                entry = frontend_entry("src/pages/study.tsx")
+            except FrontendUnavailable:
+                return cookies.save(login, PlainTextResponse(
+                    "Study workspace build missing. Run npm --prefix frontend run build.", status_code=503,
+                ))
             messages = db.scalars(select(Interaction).filter_by(session_id=study.id, kind="chat")
                                   .order_by(Interaction.created_at.asc())).all()
-            return render(request, login, "session.html", user=user, session=study, messages=messages)
+            video_id = study.youtube_id or ""
+            if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+                video_id = youtube.video_id_from_url(study.youtube_url) or ""
+            data = {
+                "sid": sid,
+                "topic": study.topic or "",
+                "category": study.category or "",
+                "level": study.knowledge_lvl or "",
+                "goal": study.learning_goal or "",
+                "youtube": study.content_type == "youtube",
+                "videoId": video_id,
+                "videoTitle": study.video_title or "",
+                "summary": render_session_markdown(study.summary),
+                "notes": study.notes or "",
+                "messages": [message for row in messages for message in (
+                    {"author": "user", "text": row.question or ""},
+                    {"author": "ai", "html": render_session_markdown(row.answer)},
+                )],
+            }
+            return render(request, login, "session.html", entry=entry, study=data)
 
         return logged_in(request, login, view)
 

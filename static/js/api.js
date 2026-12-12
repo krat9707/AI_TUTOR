@@ -21,10 +21,10 @@ function axiomEscape(value) {
 
 // Restrict Markdown preview/fallback to known inert HTML. Parse in an inert
 // template and rebuild nodes instead of copying arbitrary attributes or markup.
-function axiomMarkdown(value, options = {}) {
+function axiomMarkdown(value, options = {}, parse = (text, settings) => marked.parse(text, settings)) {
   const permitted = new Set(['p','br','hr','h1','h2','h3','h4','h5','h6','strong','b','em','i','s','del','blockquote','ul','ol','li','pre','code','table','thead','tbody','tr','th','td','a']);
   const template = document.createElement('template');
-  template.innerHTML = marked.parse(String(value ?? ''), options);
+  template.innerHTML = parse(String(value ?? ''), options);
   const output = document.createElement('div');
   function copy(node, parent) {
     if (node.nodeType === Node.TEXT_NODE) {
