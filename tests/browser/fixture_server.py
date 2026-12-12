@@ -15,6 +15,8 @@ from unittest.mock import patch
 from fastapi.responses import Response
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+from starlette.routing import Mount
+from starlette.staticfiles import StaticFiles
 import uvicorn
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -90,13 +92,17 @@ def main():
         stack.enter_context(patch("axiom.ai.assistant.StudyAssistantHandler.summarize_content",
                                   return_value="## Main idea\n\nKeep both sides **equal**."))
         uploads = str(root / "uploads")
+        avatars = root / "avatars"
+        avatars.mkdir()
         storage_config = fixture_storage(stack)
         app = create_app({
             "TESTING": True, "AXIOM_ENV": "test", "SECRET_KEY": secrets.token_hex(32),
             "AXIOM_TRUSTED_HOSTS": ("127.0.0.1:5057",), "UPLOAD_FOLDER": uploads,
             "DATABASE_URL": f"sqlite:///{root / 'fixture.db'}",
+            "AVATAR_FOLDER": str(avatars),
             **storage_config,
         })
+        app.router.routes.insert(0, Mount("/static/avatars", app=StaticFiles(directory=avatars)))
         app.add_api_route("/_fixtures/lecture.pdf", fixture_pdf)
         web_database = app.state.database
         stack.callback(web_database.close)

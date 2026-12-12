@@ -2,7 +2,6 @@
 <html lang="en">
 <head>
   <meta name="csrf-token" content="{{ csrf_token }}"/>
-  <script src="{{ asset_url('js/api.js') }}"></script>
   <meta charset="UTF-8"/>
   <meta name="viewport" content="width=device-width,initial-scale=1.0"/>
   <title>Axiom — An AI tutor made for you</title>
@@ -10,6 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
   <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=DM+Sans:opsz,wght@9..40,300;9..40,400;9..40,500;9..40,600;9..40,700&display=swap" rel="stylesheet"/>
   <link rel="stylesheet" href="{{ asset_url('css/landing.css') }}"/>
+  {% if entry %}{% include "frontend_assets.html" %}{% endif %}
 </head>
 <body>
   <div id="cursor"></div>
@@ -139,7 +139,10 @@
                 <div class="cbubble-label">Axiom</div>
                 Chapter 7 covers reading and writing files. Key methods: <code style="background:rgba(0,0,0,.07);padding:1px 5px;border-radius:4px">open()</code>, <code style="background:rgba(0,0,0,.07);padding:1px 5px;border-radius:4px">readline()</code>, and <code style="background:rgba(0,0,0,.07);padding:1px 5px;border-radius:4px">readlines()</code>. Always use a <code style="background:rgba(0,0,0,.07);padding:1px 5px;border-radius:4px">with</code> block to auto-close files...
               </div>
-              <div class="typing">
+              <div id="demo-reply" class="cbubble ai">
+                <div class="cbubble-label">Axiom</div>Would you like me to generate a quiz on Chapter 7, or shall we explore another topic?
+              </div>
+              <div class="typing" hidden>
                 <span></span><span></span><span></span>
               </div>
             </div>
@@ -153,15 +156,15 @@
   <div class="stats-strip">
     <div class="stats-inner">
       <div class="stat reveal">
-        <div class="stat-num" data-count="10000">0</div>
+        <div class="stat-num" data-count="10000">10K+</div>
         <div class="stat-label">Active students</div>
       </div>
       <div class="stat reveal" style="transition-delay:.1s">
-        <div class="stat-num" data-count="500000">0</div>
+        <div class="stat-num" data-count="500000">500K+</div>
         <div class="stat-label">Documents processed</div>
       </div>
       <div class="stat reveal" style="transition-delay:.2s">
-        <div class="stat-num" data-count="2000000">0</div>
+        <div class="stat-num" data-count="2000000">2.0M+</div>
         <div class="stat-label">Questions answered</div>
       </div>
       <div class="stat reveal" style="transition-delay:.3s">
@@ -381,6 +384,5 @@
     </div>
   </footer>
 
-  <script src="{{ asset_url('js/landing.js') }}"></script>
 </body>
 </html>

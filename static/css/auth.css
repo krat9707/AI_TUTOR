@@ -167,3 +167,5 @@ input.has-toggle{padding-right:50px}
 @media(max-width:480px){
   .two-col{grid-template-columns:1fr}
 }
+
+#auth-root { display: contents; }

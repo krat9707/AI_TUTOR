@@ -6,6 +6,11 @@ export default defineConfig({
     outDir: '../static/frontend',
     emptyOutDir: true,
     manifest: true,
-    rolldownOptions: { input: ['src/pages/history.tsx', 'src/pages/dashboard.tsx'] },
+    rolldownOptions: {
+      input: [
+        'src/pages/history.tsx', 'src/pages/dashboard.tsx',
+        'src/pages/landing.ts', 'src/pages/auth.tsx', 'src/pages/profile.tsx',
+      ],
+    },
   },
 });

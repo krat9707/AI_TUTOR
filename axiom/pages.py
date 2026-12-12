@@ -46,13 +46,29 @@ def register_pages(app, database, cookies):
     def session_list(db, account_id):
         return select(StudySession).where(StudySession.user_id == account_id).order_by(StudySession.created_at.desc())
 
+    def render_account(request, login, page, **context):
+        try:
+            entry = frontend_entry(f"src/pages/{page}.tsx")
+        except FrontendUnavailable:
+            return cookies.save(login, PlainTextResponse(
+                "Account page build missing. Run npm --prefix frontend run build.", status_code=503,
+            ))
+        return render(request, login, f"{page}.html", entry=entry, **context)
+
     @app.api_route("/", methods=["GET", "HEAD"])
     @app.api_route("/about", methods=["GET", "HEAD"])
     def public_page(request: Request):
         login = cookies.open(request.cookies.get(cookies.name))
         name = "about.html" if request.url.path == "/about" else "landing.html"
+        entry = None
+        if name == "landing.html":
+            try:
+                entry = frontend_entry("src/pages/landing.ts")
+            except FrontendUnavailable:
+                # The public links and content work without the enhancement script.
+                pass
         with database.session() as db:
-            return render(request, login, name, user=accounts.account_from_session(db, login))
+            return render(request, login, name, user=accounts.account_from_session(db, login), entry=entry)
 
     @app.api_route("/login", methods=["GET", "HEAD"], name="login_page")
     @app.api_route("/register", methods=["GET", "HEAD"], name="register_page")
@@ -61,7 +77,7 @@ def register_pages(app, database, cookies):
         with database.session() as db:
             if accounts.account_from_session(db, login):
                 return cookies.save(login, RedirectResponse("/dashboard", status_code=302))
-            return render(request, login, "auth.html", mode=request.url.path.rsplit("/", 1)[1])
+            return render_account(request, login, "auth", mode=request.url.path.rsplit("/", 1)[1])
 
     @app.api_route("/dashboard", methods=["GET", "HEAD"])
     def dashboard(request: Request):
@@ -138,9 +154,25 @@ def register_pages(app, database, cookies):
     @app.api_route("/profile", methods=["GET", "HEAD"])
     def profile(request: Request):
         login = cookies.open(request.cookies.get(cookies.name))
-        return logged_in(request, login, lambda db, user: render(
-            request, login, "profile.html", user=user, **accounts.stats(db, user.id),
-        ))
+
+        def view(db, user):
+            stats = accounts.stats(db, user.id)
+            seed = quote(user.avatar_seed or user.uid or "", safe="")
+            default_avatar = f"https://api.dicebear.com/9.x/adventurer-neutral/svg?seed={seed}"
+            data = {
+                "name": user.full_name or user.username,
+                "fullName": user.full_name or "",
+                "email": user.email,
+                "avatar": asset_url(user.avatar_url) if user.avatar_url else default_avatar,
+                "customAvatar": bool(user.avatar_url),
+                "joined": user.created_at.strftime("%B %Y") if user.created_at else "unknown",
+                "year": user.created_at.strftime("%Y") if user.created_at else "—",
+                "sessions": stats["total_sessions"],
+                "interactions": stats["total_interactions"],
+            }
+            return render_account(request, login, "profile", profile=data)
+
+        return logged_in(request, login, view)
 
     @app.api_route("/ping", methods=["GET", "HEAD"])
     def ping():

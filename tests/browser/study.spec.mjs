@@ -418,3 +418,104 @@ test('Dashboard opens a PDF and sends the first chat question only once', async 
   expect(questions).toEqual(['What is x & y?']);
   expect((await (await page.request.get('/api/user/stats')).json()).total_sessions).toBe(2);
 });
+
+test('Public pages preserve signed-out links and the landing demo', async ({ page }) => {
+  await page.goto('/');
+  const nav = page.locator('#navbar');
+  await expect(nav.getByRole('link', { name: 'Log in' })).toHaveAttribute('href', '/login');
+  await expect(nav.getByRole('link', { name: 'Get started' })).toHaveAttribute('href', '/register');
+  await nav.getByRole('link', { name: 'How it works' }).click();
+  await expect(page).toHaveURL(/#hiw$/);
+  await expect(nav).toHaveClass(/scrolled/);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.reload();
+  await expect(page.locator('#demo-reply')).toBeVisible();
+  await expect(page.locator('[data-count="10000"]')).toHaveText('10K+');
+  await page.goto('/about');
+  await expect(page.getByRole('link', { name: 'Sign In', exact: true }).first()).toHaveAttribute('href', '/login');
+  await page.goto('/profile');
+  await expect(page).toHaveURL('/login');
+});
+
+test('Account forms preserve registration, profile editing, avatar recovery and sign-in', async ({ page }) => {
+  const username = 'fixture-' + randomUUID();
+  const password = 'Fixture-Pass5';
+  const newPassword = 'New-Fixture-Pass5';
+  await page.goto('/register');
+  await expect(page.getByRole('link', { name: 'Continue with Google' })).toHaveAttribute('href', '/auth/google');
+  await page.getByRole('button', { name: 'Create account' }).click();
+  await expect(page.getByRole('alert')).toHaveText('Please fill in all required fields.');
+  await page.getByLabel('Full name').fill('Fixture Learner');
+  await page.getByLabel('Username', { exact: true }).fill(username);
+  await page.getByLabel('Email', { exact: true }).fill(username + '@example.test');
+  const passwordField = page.getByLabel('Create a password');
+  await passwordField.fill(password);
+  await expect(page.getByText('Very strong')).toBeVisible();
+  await page.getByRole('button', { name: 'Show password' }).click();
+  await expect(passwordField).toHaveAttribute('type', 'text');
+  await page.getByRole('button', { name: 'Hide password' }).click();
+  await expect(passwordField).toHaveAttribute('type', 'password');
+  await passwordField.press('Enter');
+  await expect(page).toHaveURL('/dashboard');
+  await page.goto('/register');
+  await expect(page).toHaveURL('/dashboard');
+  await page.goto('/about');
+  await expect(page.getByRole('navigation').getByRole('link', { name: 'Dashboard' })).toHaveAttribute('href', '/dashboard');
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/profile');
+  await expect(page.getByText('Fixture Learner', { exact: true }).last()).toBeVisible();
+  await expect(page.getByLabel('Email address')).toBeDisabled();
+  await page.getByLabel('Full Name').fill('Updated Learner');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect(page.getByText('Profile updated successfully.')).toBeVisible();
+
+  const file = page.locator('#avatar-file-input');
+  const avatar = page.locator('.pb-avatar img');
+  const originalAvatar = await avatar.getAttribute('src');
+  await file.setInputFiles({ name: 'fake.png', mimeType: 'image/png', buffer: Buffer.from('fake image') });
+  await expect(page.getByRole('alert')).toContainText('do not match');
+  await expect(avatar).toHaveAttribute('src', originalAvatar);
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==', 'base64',
+  );
+  await file.setInputFiles({ name: 'fixture.png', mimeType: 'image/png', buffer: png });
+  await expect(page.getByText('Photo updated ✓')).toBeVisible();
+  await expect(avatar).toHaveAttribute('src', /^\/static\/avatars\/\w+\.png$/);
+  const uploadedAvatar = await avatar.getAttribute('src');
+  await expect(await page.request.get(uploadedAvatar)).toBeOK();
+
+  const current = page.getByLabel('Current password');
+  const next = page.getByLabel('New password', { exact: true });
+  const confirmation = page.getByLabel('Confirm new password');
+  await current.fill('invalid');
+  await next.fill(newPassword);
+  await confirmation.fill('does not match');
+  const update = page.getByRole('button', { name: 'Update password' });
+  await update.click();
+  await expect(page.getByRole('alert')).toHaveText('New passwords do not match.');
+  await confirmation.fill(newPassword);
+  await update.click();
+  await expect(page.getByRole('alert')).toHaveText('Current password incorrect');
+  await current.fill(password);
+  await update.click();
+  await expect(page.getByText('Password updated successfully.')).toBeVisible();
+  await expect(current).toHaveValue('');
+
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await page.reload();
+  await expect(page.getByLabel('Full Name')).toHaveValue('Updated Learner');
+  await expect(avatar).toHaveAttribute('src', uploadedAvatar);
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page).toHaveURL('/');
+  await page.goto('/profile');
+  await expect(page).toHaveURL('/login');
+  const loginPassword = page.getByLabel('Enter your password');
+  await page.getByLabel('Email or username').fill(username);
+  await loginPassword.fill(password);
+  await loginPassword.press('Enter');
+  await expect(page.getByRole('alert')).toContainText('Invalid');
+  await loginPassword.fill(newPassword);
+  await loginPassword.press('Enter');
+  await expect(page).toHaveURL('/dashboard');
+});
