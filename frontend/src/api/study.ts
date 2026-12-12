@@ -2,7 +2,8 @@ import { requestMutation } from './client';
 
 export type TutorReply = { result: string; result_html?: string };
 export type TranscriptChunk = { start: number; text: string };
-type Action = 'tutor' | 'summarize' | 'quiz' | 'exam' | 'save_notes' | 'key_concepts' | 'explain_concept';
+type Action = 'tutor' | 'summarize' | 'quiz' | 'exam' | 'save_notes' | 'key_concepts' | 'explain_concept' |
+  'text_explain' | 'text_chapters';
 
 async function read<T>(response: Response): Promise<T> {
   const data = await response.json();

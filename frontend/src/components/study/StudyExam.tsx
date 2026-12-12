@@ -5,9 +5,10 @@ import type { StudyAPI } from '../../api/study';
 import { StudyDialog, useStudyAction } from './StudyControls';
 
 type ExamSettings = { num_questions: number; time_limit: number; difficulty: string };
+type ReaderMode = 'text' | 'audio';
 
-export function StudyExam({ topic, api, open, dismiss }: {
-  topic: string; api: StudyAPI; open: boolean; dismiss: () => void;
+export function StudyExam({ topic, api, open, dismiss, reader }: {
+  topic: string; api: StudyAPI; open: boolean; dismiss: () => void; reader?: ReaderMode;
 }) {
   const [settings, setSettings] = useState<ExamSettings>({
     num_questions: 20, time_limit: 30, difficulty: 'mixed',
@@ -30,7 +31,9 @@ export function StudyExam({ topic, api, open, dismiss }: {
 
   return <>
     {open && <StudyDialog id="exam-modal" title="New Exam" busy={busy} onClose={() => { setError(''); dismiss(); }}>
-      <p className="sub">Set up your exam for <strong>{topic || 'this topic'}</strong>.</p>
+      <p className="sub">{reader ?
+        <>Timed test generated from {reader === 'audio' ? 'the audio lecture transcript' : 'your pasted text'}.</> :
+        <>Set up your exam for <strong>{topic || 'this topic'}</strong>.</>}</p>
       <form onSubmit={launch}>
         {error && <p className="study-dialog-error" role="alert">{error}</p>}
         <div className="mf">
@@ -38,13 +41,13 @@ export function StudyExam({ topic, api, open, dismiss }: {
             <div><label htmlFor="exam-nq">Questions</label>
               <select className="msel" id="exam-nq" value={settings.num_questions}
                 onChange={event => setSettings({ ...settings, num_questions: Number(event.target.value) })}>
-                {[10, 15, 20, 30].map(value => <option key={value} value={value}>{value} questions</option>)}
+                {[10, 15, 20, 30].map(value => <option key={value} value={value}>{value}{!reader && ' questions'}</option>)}
               </select>
             </div>
             <div><label htmlFor="exam-time">Time limit</label>
               <select className="msel" id="exam-time" value={settings.time_limit}
                 onChange={event => setSettings({ ...settings, time_limit: Number(event.target.value) })}>
-                {[15, 30, 45, 60].map(value => <option key={value} value={value}>{value} minutes</option>)}
+                {[15, 30, 45, 60].map(value => <option key={value} value={value}>{value} {reader ? 'min' : 'minutes'}</option>)}
               </select>
             </div>
           </div>
@@ -61,12 +64,12 @@ export function StudyExam({ topic, api, open, dismiss }: {
         </div>
       </form>
     </StudyDialog>}
-    {exam && <ExamSession {...exam} topic={topic} close={() => setExam(undefined)} />}
+    {exam && <ExamSession {...exam} topic={topic} reader={reader} close={() => setExam(undefined)} />}
   </>;
 }
 
-function ExamSession({ topic, questions, deadline, close }: {
-  topic: string; questions: Question[]; deadline: number; close: () => void;
+function ExamSession({ topic, questions, deadline, close, reader }: {
+  topic: string; questions: Question[]; deadline: number; close: () => void; reader?: ReaderMode;
 }) {
   const [index, setIndex] = useState(0);
   const [answers, setAnswers] = useState<Record<number, number>>({});
@@ -86,15 +89,19 @@ function ExamSession({ topic, questions, deadline, close }: {
   const correct = questions.filter((item, number) => answers[number] === item.correct).length;
   const score = Math.round(correct / questions.length * 100);
   const last = index + 1 === questions.length;
+  const rating = score >= 80 ? (reader ? 'Excellent!' : 'Excellent work!') :
+    score >= 60 ? 'Good effort!' : 'Keep studying!';
+  const resultIcon = score >= 80 ? '🎉' : score >= 60 ? '👍' : '📚';
 
   return <dialog id="exam-screen" ref={dialog} aria-labelledby="exam-title" onCancel={event => event.preventDefault()}>
     <div className="exam-topbar">
-      <span className="exam-title" id="exam-title">Exam — {topic || 'Session'}</span>
+      <span className="exam-title" id="exam-title">{reader ? 'Exam' : 'Exam — ' + (topic || 'Session')}</span>
       <div className={seconds <= 60 ? 'exam-timer warning' : 'exam-timer'} id="exam-timer">
         <Clock size={16} aria-hidden="true" />
         <span id="exam-timer-display">{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}</span>
       </div>
-      <button type="button" className="tb-btn" aria-label="Close exam" onClick={close}><X aria-hidden="true" /></button>
+      <button type="button" className="tb-btn" aria-label={reader && !done ? 'Finish exam' : 'Close exam'}
+        onClick={reader && !done ? () => setFinished(true) : close}><X aria-hidden="true" /></button>
     </div>
     <div className="exam-progress-bar"><div className="exam-progress-fill" id="exam-progress-fill"
       style={{ width: (done ? 100 : index / questions.length * 100) + '%' }} /></div>
@@ -102,8 +109,8 @@ function ExamSession({ topic, questions, deadline, close }: {
       {done ? <div className="results-wrap">
         <div className="results-score">{score}%</div>
         <div className="results-label">{correct} / {questions.length} correct</div>
-        <div className="results-detail">{score >= 80 ? '🎉 Excellent work!' : score >= 60 ? '👍 Good effort!' : '📚 Keep studying!'}</div>
-        <button type="button" className="exam-nav-btn study-close-result" onClick={close}>Close Exam</button>
+        <div className="results-detail">{reader !== 'audio' && resultIcon + ' '}{rating}</div>
+        <button type="button" className="exam-nav-btn study-close-result" onClick={close}>{reader ? 'Close' : 'Close Exam'}</button>
       </div> : <>
         <div className="exam-q-num" id="exam-q-num">Question {index + 1} of {questions.length}</div>
         <div className="exam-question" id="exam-question">{question.question}</div>
@@ -119,8 +126,10 @@ function ExamSession({ topic, questions, deadline, close }: {
     </div>
     {!done && <div className="exam-nav">
       <button type="button" className="exam-nav-btn secondary" disabled={index === 0}
-        onClick={() => setIndex(previous => Math.max(0, previous - 1))}><ArrowLeft aria-hidden="true" />Previous</button>
-      {last ? <button type="button" className="exam-nav-btn" id="exam-finish-btn" onClick={() => setFinished(true)}>Finish Exam <Check aria-hidden="true" /></button> :
+        onClick={() => setIndex(previous => Math.max(0, previous - 1))}><ArrowLeft aria-hidden="true" />{reader ? 'Prev' : 'Previous'}</button>
+      {last ? <button type="button" className="exam-nav-btn" id="exam-finish-btn" onClick={() => setFinished(true)}>
+        {reader ? 'Finish' : <>Finish Exam <Check aria-hidden="true" /></>}
+      </button> :
         <button type="button" className="exam-nav-btn" id="exam-next-btn"
           onClick={() => setIndex(previous => Math.min(previous + 1, questions.length - 1))}>Next <ArrowRight aria-hidden="true" /></button>}
     </div>}

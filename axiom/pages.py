@@ -118,7 +118,22 @@ def register_pages(app, database, cookies):
             if study.content_type == "pdf":
                 return render(request, login, "pdf_session.html", user=user, session=study, pdf_url=media_url)
             if study.content_type in {"audio", "text"}:
-                return render(request, login, "reader.html", user=user, session=study, audio_url=media_url)
+                try:
+                    entry = frontend_entry("src/pages/reader.tsx")
+                except FrontendUnavailable:
+                    return cookies.save(login, PlainTextResponse(
+                        "Reader build missing. Run npm --prefix frontend run build.", status_code=503,
+                    ))
+                reader = {
+                    "sid": sid,
+                    "topic": study.topic or ("Audio Lecture" if study.content_type == "audio" else "Pasted Content"),
+                    "mode": study.content_type,
+                    "audioUrl": media_url,
+                    "source": study.raw_text or "",
+                    "summary": render_session_markdown(study.summary),
+                    "notes": study.notes or "",
+                }
+                return render(request, login, "reader.html", entry=entry, reader=reader)
             try:
                 entry = frontend_entry("src/pages/study.tsx")
             except FrontendUnavailable:

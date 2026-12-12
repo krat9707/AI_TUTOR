@@ -1,6 +1,6 @@
 /* ── AUDIO OVERRIDES ─────────────────────────────────────────────────────── */
 /* Badge uses audio-purple accent */
-.tb-badge{background:#f5f3ff;color:#7c3aed;border-color:#d4c5ff}
+[data-reader="audio"] .tb-badge{background:#f5f3ff;color:#7c3aed;border-color:#d4c5ff}
 
 /* Audio player bar — sits between reader-header and reader-body */
 .audio-player-bar{
@@ -55,3 +55,13 @@
   border-bottom:1px solid var(--g5);background:var(--g7);flex-shrink:0;
 }
 .ap-unavailable svg{width:13px;height:13px}
+
+.ap-track input {
+  position: absolute;
+  inset: -10px -6px;
+  width: calc(100% + 12px);
+  height: 24px;
+  opacity: 0;
+  cursor: pointer;
+}
+.ap-track:has(:focus-visible) { outline: 2px solid #7c3aed; outline-offset: 4px; }

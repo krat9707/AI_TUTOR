@@ -71,7 +71,7 @@ class StudyWorkflowTests(unittest.TestCase):
         self.register_student(client)
         for kind, marker in (("topic", 'id="study-root"'), ("youtube", 'id="study-root"'),
                              ("chat", 'id="chat-root"'), ("pdf", "pdf_session.js"),
-                             ("audio", "Audio file not available."), ("text", 'id="listen-btn"')):
+                             ("audio", 'data-reader="audio"'), ("text", 'data-reader="text"')):
             with self.subTest(kind=kind):
                 result = client.post("/api/session/create", json={"topic": "Algebra", "content_type": kind})
                 sid = result.json()["sid"]

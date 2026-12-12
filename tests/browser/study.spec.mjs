@@ -53,6 +53,150 @@ async function createSession(page, headers, topic, contentType) {
   return (await response.json()).sid;
 }
 
+async function selectPassage(locator, text) {
+  await locator.evaluate((paragraph, passage) => {
+    const start = paragraph.textContent.indexOf(passage);
+    if (start < 0) throw new Error('The selected passage is missing');
+    const end = start + passage.length;
+    const range = new Range();
+    const walk = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
+    let index = 0;
+    let foundStart = false;
+    while (walk.nextNode()) {
+      const node = walk.currentNode;
+      const next = index + node.length;
+      if (!foundStart && start < next) {
+        range.setStart(node, start - index);
+        foundStart = true;
+      }
+      if (foundStart && end <= next) {
+        range.setEnd(node, end - index);
+        break;
+      }
+      index = next;
+    }
+    const selected = getSelection();
+    selected.removeAllRanges();
+    selected.addRange(range);
+  }, text);
+}
+
+test('Text reader keeps highlights, notes, and summaries when reopened and navigates to generated chapters', async ({ page, browserName }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.addInitScript(() => {
+    window.speechFixture = { text: '', cancels: 0 };
+    Object.defineProperty(window, 'SpeechSynthesisUtterance', {
+      configurable: true, value: class { constructor(text) { this.text = text; } },
+    });
+    Object.defineProperty(window, 'speechSynthesis', {
+      configurable: true, value: {
+        speak(utterance) { window.speechFixture.text = utterance.text; },
+        cancel() { window.speechFixture.cancels++; },
+      },
+    });
+  });
+  const headers = await register(page);
+  const sid = await createSession(page, headers, 'Solving equations', 'text');
+  const source = [
+    '# Linear equations',
+    'An equation balances both sides.',
+    'The first Repeat phrase belongs here.',
+    'The second Repeat **phrase** belongs here.',
+    'Legacy example with a single occurrence.',
+    '<img src=x> is part of this study material.',
+    ...Array.from({ length: 22 }, (_, index) => 'Work through practice example ' + (index + 1) + ' before checking your solution.'),
+    'Check the solution by substituting the value into the original equation.',
+  ].join('\n\n');
+  const upload = await page.request.post('/api/session/' + sid + '/upload_doc', {
+    headers, multipart: { file: { name: 'equations.txt', mimeType: 'text/plain', buffer: Buffer.from(source) } },
+  });
+  await expect(upload).toBeOK();
+  await page.evaluate(id => sessionStorage.setItem('ann_' + id, JSON.stringify([
+    { id: 7, text: 'Legacy example', color: 'yellow' },
+  ])), sid);
+  await page.goto('/session/' + sid);
+  const reader = page.locator('#reader-body');
+  await expect(reader.getByRole('heading', { name: 'Linear equations' })).toBeVisible();
+  await expect(reader.locator('mark[data-ann-id="7"]')).toHaveText('Legacy example');
+  await expect(reader.locator('img')).toHaveCount(0);
+  await expect(reader.getByText('<img src=x> is part of this study material.')).toBeVisible();
+  await page.getByRole('button', { name: 'Listen' }).click();
+  await expect(page.getByRole('button', { name: 'Pause' })).toBeVisible();
+  expect(await page.evaluate(() => window.speechFixture.text)).toContain('An equation balances both sides.');
+  await page.getByRole('button', { name: 'Pause' }).click();
+  expect(await page.evaluate(() => window.speechFixture.cancels)).toBe(1);
+
+  const passage = reader.getByText('An equation balances both sides.');
+  await reader.focus();
+  await selectPassage(passage, 'An equation balances both sides.');
+  const explainButton = page.getByRole('button', { name: 'Explain', exact: true });
+  await expect(explainButton).toBeVisible();
+  await page.keyboard.press(browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab');
+  await expect(explainButton).toBeFocused();
+  const explain = page.waitForResponse(response => response.url().endsWith('/text_explain'));
+  await page.keyboard.press('Enter');
+  expect((await explain).request().postDataJSON()).toEqual({ text: 'An equation balances both sides.' });
+  await expect(page.locator('#explain-text strong')).toHaveText('inverse operations');
+  expect((await page.getByRole('region', { name: 'Explanation' }).boundingBox()).width).toBe(390);
+  await page.getByRole('button', { name: 'Close explanation' }).click();
+  await selectPassage(passage, 'An equation balances both sides.');
+  await page.getByRole('button', { name: 'Add to notes' }).click();
+  const notes = page.getByRole('textbox', { name: 'Study notes' });
+  await expect(notes).toHaveValue('> An equation balances both sides.');
+  await page.getByRole('button', { name: 'Preview', exact: true }).click();
+  await expect(page.locator('#notes-preview blockquote')).toHaveText('An equation balances both sides.');
+  await page.getByRole('button', { name: 'Save Notes' }).click();
+  await expect(page.locator('#toast')).toHaveText('Notes saved');
+
+  const second = reader.locator('p').filter({ hasText: 'The second Repeat phrase belongs here.' });
+  await selectPassage(second, 'Repeat phrase');
+  await page.getByRole('button', { name: 'Blue', exact: true }).click();
+  const drawer = page.getByRole('region', { name: 'Annotations' });
+  await expect(drawer.getByText('2 annotations')).toBeVisible();
+  await expect(second.locator('mark[data-color="blue"]')).toHaveText(['Repeat ', 'phrase']);
+  await page.getByRole('button', { name: 'Close annotations' }).click();
+  await page.getByRole('tab', { name: 'Notes' }).press('Home');
+  await expect(page.getByRole('tab', { name: 'Learn' })).toHaveAttribute('aria-selected', 'true');
+  await page.getByRole('button', { name: 'Chapters AI sections' }).click();
+  await page.getByRole('button', { name: 'Split into Chapters' }).click();
+  await page.getByRole('button', { name: /Check the solution/ }).click();
+  await expect(reader.getByText('Check the solution by substituting the value into the original equation.')).toBeInViewport();
+
+  await page.getByRole('tab', { name: 'Learn' }).click();
+  await page.getByRole('button', { name: 'Summary Key points' }).click();
+  await page.getByRole('button', { name: 'Generate Summary' }).click();
+  await expect(page.locator('#summary-output strong')).toHaveText('equal');
+  await page.getByRole('tab', { name: 'Learn' }).click();
+  await page.getByRole('button', { name: 'Quiz Test yourself' }).click();
+  await page.getByRole('button', { name: 'Medium' }).click();
+  await page.getByRole('button', { name: '10 Qs' }).click();
+  const quiz = page.waitForResponse(response => response.url().endsWith('/quiz'));
+  await page.getByRole('button', { name: 'Generate Quiz' }).click();
+  expect((await quiz).request().postDataJSON()).toEqual({ difficulty: 'intermediate', num_questions: 10 });
+  await page.getByRole('button', { name: 'B. Multiplication' }).click();
+  await expect(page.getByRole('button', { name: 'B. Multiplication' })).toHaveClass(/wrong/);
+  await expect(page.getByRole('button', { name: 'A. Subtraction' })).toHaveClass(/correct/);
+
+  await page.goto('/history');
+  await page.getByRole('link', { name: /Solving equations/ }).click();
+  await expect(second.locator('mark')).toHaveCount(2);
+  await expect(reader.locator('p').filter({ hasText: 'The first Repeat phrase' }).locator('mark')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Annotations', exact: true }).click();
+  await drawer.getByRole('button', { name: 'Repeat phrase', exact: true }).click();
+  await expect(second.locator('mark').first()).toHaveClass('ann-pulse');
+  await drawer.locator('.ann-card').filter({ hasText: 'Repeat phrase' }).getByRole('button', { name: 'Remove highlight' }).click();
+  await expect(second.locator('mark')).toHaveCount(0);
+  expect(await page.evaluate(id => JSON.parse(sessionStorage.getItem('ann_' + id)).length, sid)).toBe(1);
+  await page.getByRole('button', { name: 'Close annotations' }).click();
+  await page.getByRole('button', { name: 'Notes Your thoughts' }).click();
+  await expect(notes).toHaveValue('> An equation balances both sides.');
+  await page.getByRole('tab', { name: 'Learn' }).click();
+  await page.getByRole('button', { name: 'Summary Key points' }).click();
+  await expect(page.getByRole('button', { name: 'Regenerate Summary' })).toBeVisible();
+  await expect(page.locator('#summary-output strong')).toHaveText('equal');
+});
+
 test('History filters six session modes and keeps each account private', async ({ page }) => {
   const headers = await register(page);
   const sessions = [
@@ -244,7 +388,7 @@ test('PDF upload survives reopen with correctly placed highlights and OCR fallba
 test('Audio and YouTube material reopen with the player, transcript, and saved summary', async ({ page }) => {
   const headers = await register(page);
   const videoSid = await createSession(page, headers, 'Equations lecture', 'youtube');
-  const pcmLength = 16000;
+  const pcmLength = 16000 * 8;
   const wave = Buffer.alloc(44 + pcmLength);
   wave.write('RIFF', 0);
   wave.writeUInt32LE(wave.length - 8, 4);
@@ -275,9 +419,31 @@ test('Audio and YouTube material reopen with the player, transcript, and saved s
 
   await page.goto('/history');
   await page.getByRole('link', { name: /Sound waves/ }).click();
-  await expect(page.locator('#session-audio')).toHaveAttribute('src', audioUrl);
+  const audioPlayer = page.locator('#session-audio');
+  await expect(audioPlayer).toHaveAttribute('src', audioUrl);
   await expect(page.getByText('Sound waves travel through a medium.')).toBeVisible();
-  await page.locator('#session-audio').evaluate(audio => audio.dispatchEvent(new Event('error')));
+  const seek = page.getByRole('slider', { name: 'Seek audio' });
+  await expect(seek).toBeEnabled();
+  await seek.fill('3');
+  await expect(page.locator('.ap-time')).toHaveText('0:03 / 0:08');
+  await page.getByRole('button', { name: 'Mute', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Unmute' })).toBeVisible();
+  await page.getByRole('button', { name: 'Play', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Notes Your thoughts' }).click();
+  expect(await audioPlayer.evaluate(audio => !audio.paused && audio.muted && audio.currentTime >= 3)).toBe(true);
+  await page.getByRole('button', { name: 'Pause', exact: true }).click();
+  await expect.poll(() => audioPlayer.evaluate(audio => audio.paused)).toBe(true);
+  await page.getByRole('button', { name: 'New Exam' }).click();
+  await expect(page.getByText('Timed test generated from the audio lecture transcript.')).toBeVisible();
+  await page.getByRole('button', { name: 'Start Exam' }).click();
+  await page.getByRole('button', { name: 'A. Subtraction' }).click();
+  await page.getByRole('button', { name: 'Next', exact: true }).click();
+  await page.getByRole('button', { name: 'B. 4', exact: true }).click();
+  await page.getByRole('button', { name: 'Finish', exact: true }).click();
+  await expect(page.locator('.results-detail')).toHaveText('Excellent!');
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await audioPlayer.evaluate(audio => audio.dispatchEvent(new Event('error')));
   await expect(page.getByRole('link', { name: 'Download audio' })).toHaveAttribute('href', new RegExp(`${audioUrl}$`));
   const media = await page.request.get(audioUrl, { headers: { Range: 'bytes=0-3' } });
   expect(media.status()).toBe(206);

@@ -68,6 +68,9 @@ def fixture_transcript(video_id, personal_key):
 def fixture_tutor_prompt(prompt):
     if "Identify the key concepts" in prompt:
         return json.dumps(["Inverse operations", "Equivalent equations"])
+    if "Divide the text into sections" in prompt:
+        return json.dumps([{"title": "Check the solution", "summary": "Substitute into the original equation.",
+                            "start_snippet": "Check the solution by substituting the value"}])
     return "Apply the **same operation** to both sides."
 
 

@@ -9,7 +9,16 @@ export default defineConfig({
   use: { baseURL, viewport: { width: 1440, height: 1000 }, serviceWorkers: 'block' },
   projects: [
     { name: 'chromium', use: { browserName: 'chromium' } },
-    { name: 'firefox', use: { browserName: 'firefox' } },
+    {
+      name: 'firefox',
+      use: {
+        browserName: 'firefox',
+        launchOptions: {
+          // Headless Firefox can fail to create its utility decoder for the fixture WAV.
+          firefoxUserPrefs: { 'media.allow-audio-non-utility': true, 'media.rdd-wav.enabled': false },
+        },
+      },
+    },
     { name: 'webkit', use: { browserName: 'webkit' } },
   ],
   webServer: {

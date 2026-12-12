@@ -29,10 +29,10 @@ export function StudySummary({ initial, youtube, api, toast }: {
   </>;
 }
 
-function StudyQuestion({ question, number }: { question: Question; number: number }) {
+export function StudyQuestion({ question, number, reader = false }: { question: Question; number: number; reader?: boolean }) {
   const [answer, setAnswer] = useState<number>();
   return <div className="quiz-card">
-    <div className="quiz-q">Q{number + 1}. {question.question}</div>
+    <div className="quiz-q">{!reader && 'Q'}{number + 1}. {question.question}</div>
     <div className="quiz-options">
       {question.options.map((option, index) => {
         const state = answer === undefined ? '' : question.correct === index ? ' correct' : answer === index ? ' wrong' : '';
@@ -41,7 +41,7 @@ function StudyQuestion({ question, number }: { question: Question; number: numbe
           {String.fromCharCode(65 + index)}. {option}
         </button>;
       })}
-      <div className="quiz-exp">{question.explanation}</div>
+      {!reader && <div className="quiz-exp">{question.explanation}</div>}
     </div>
   </div>;
 }
@@ -86,9 +86,21 @@ const formats = [
 
 export function StudyNotes({ initial, api, toast }: { initial: string; api: StudyAPI; toast: Toast }) {
   const [draft, setDraft] = useState(initial);
+  const { busy, run } = useStudyAction(toast);
+  return <>
+    <NotesEditor draft={draft} setDraft={setDraft} />
+    <button type="button" className="gen-btn study-save-notes" disabled={busy} onClick={() => void run(async () => {
+      await api.post('save_notes', { notes: draft });
+      toast('Saved!');
+    })}><Save size={13} aria-hidden="true" />Save Notes</button>
+  </>;
+}
+
+export function NotesEditor({ draft, setDraft, reader = false }: {
+  draft: string; setDraft: (value: string) => void; reader?: boolean;
+}) {
   const [preview, setPreview] = useState(false);
   const textarea = useRef<HTMLTextAreaElement>(null);
-  const { busy, run } = useStudyAction(toast);
 
   function apply(wrap: (value: string) => string) {
     const input = textarea.current;
@@ -99,28 +111,24 @@ export function StudyNotes({ initial, api, toast }: { initial: string; api: Stud
     input.focus();
   }
 
-  return <>
-    <div className="notes-editor">
-      <div className="notes-tb">
-        <div className="notes-mode-tabs">
-          <button type="button" className={preview ? 'notes-mode' : 'notes-mode active'} aria-pressed={!preview}
-            onClick={() => { setPreview(false); requestAnimationFrame(() => textarea.current?.focus()); }}>Write</button>
-          <button type="button" className={preview ? 'notes-mode active' : 'notes-mode'} aria-pressed={preview}
-            onClick={() => setPreview(true)}>Preview</button>
-        </div>
-        {!preview && <div className="notes-fmt-btns" id="notes-fmt-btns">
-          {formats.map(format => <button type="button" className="ntb" key={format.title} title={format.title} aria-label={format.title}
-            onMouseDown={event => event.preventDefault()} onClick={() => apply(format.wrap)}>{format.label}</button>)}
-        </div>}
+  return <div className="notes-editor">
+    <div className="notes-tb">
+      <div className="notes-mode-tabs">
+        <button type="button" className={preview ? 'notes-mode' : 'notes-mode active'} aria-pressed={!preview}
+          onClick={() => { setPreview(false); requestAnimationFrame(() => textarea.current?.focus()); }}>Write</button>
+        <button type="button" className={preview ? 'notes-mode active' : 'notes-mode'} aria-pressed={preview}
+          onClick={() => setPreview(true)}>Preview</button>
       </div>
-      <textarea id="notes-ta" className="notes-ta" ref={textarea} value={draft} hidden={preview} aria-label="Study notes"
-        placeholder="Jot down your notes here… your thoughts, key takeaways, questions to revisit."
-        onChange={event => setDraft(event.target.value)} />
-      {preview && <StudyMarkdown id="notes-preview" className="notes-preview" html={studyPreview(draft)} text={draft} />}
+      {!preview && <div className="notes-fmt-btns" id="notes-fmt-btns">
+        {formats.map(format => <button type="button" className="ntb" key={format.title} title={format.title} aria-label={format.title}
+          onMouseDown={event => event.preventDefault()}
+          onClick={() => apply(reader ? value => format.wrap(value).replace(/^\n/, '') : format.wrap)}>{format.label}</button>)}
+      </div>}
     </div>
-    <button type="button" className="gen-btn study-save-notes" disabled={busy} onClick={() => void run(async () => {
-      await api.post('save_notes', { notes: draft });
-      toast('Saved!');
-    })}><Save size={13} aria-hidden="true" />Save Notes</button>
-  </>;
+    <textarea id="notes-ta" className="notes-ta" ref={textarea} value={draft} hidden={preview} aria-label="Study notes"
+      placeholder={reader ? 'Type notes here, or highlight text → Add to notes…' :
+        'Jot down your notes here… your thoughts, key takeaways, questions to revisit.'}
+      onChange={event => setDraft(event.target.value)} />
+    {preview && <StudyMarkdown id="notes-preview" className="notes-preview" html={studyPreview(draft)} text={draft} />}
+  </div>;
 }
