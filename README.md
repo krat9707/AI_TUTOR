@@ -227,14 +227,28 @@ To archive bucket media or prepare local media fallback, point the command at th
 poetry run python -m axiom.storage_transfer --restore-to /path/to/private/media
 ```
 
-Both directions verify referenced PDF and audio files, OCR figures, and active job inputs. They check size and SHA-256, refuse mismatched existing objects, and can resume a partial copy. Back up the profile avatar directory separately. It defaults to `static/avatars/` outside the container and can be set with `AXIOM_AVATAR_DIR`. Embedding caches can be rebuilt. Cleanup covers terminal staged inputs and replaced or cleared media. Orphans from crashes or failed deletes still need a reconciliation policy.
+Both directions verify referenced PDF and audio files, OCR figures, and active job inputs. They check size and SHA-256, refuse mismatched existing objects, and can resume a partial copy. Back up the profile avatar directory separately. It defaults to `static/avatars/` outside the container and can be set with `AXIOM_AVATAR_DIR`. Embedding caches can be rebuilt. The worker cleans up terminal staged inputs and replaced or cleared media.
+
+### Private storage audit
+
+Run the audit with the matching app database and private bucket prefix or local media directory. The read-only report checks for missing saved media, missing active upload inputs, and active inputs with an unexpected size. It also counts unreferenced worker media at least 24 hours old. `--check` returns a failure status when it finds a reference problem. `--show-keys` includes file keys, which can contain uploaded filenames. Run the audit with writes paused when you need a stable recovery snapshot.
+
+```sh
+poetry run python -m axiom.storage_audit --check
+```
+
+Review the audit before removing orphans. Run a bounded cleanup after verifying the database and storage pair and pausing cutover or restore work. The command blocks deletion if it detects a reference problem. It checks each file's age, committed references, and current worker lease again before deleting. Cleanup is limited to recognizable worker-generated PDF, audio, and OCR files. Legacy filenames, caches, avatars, and staged inputs stay outside this cleanup. S3 version history follows the bucket's lifecycle policy. [Amazon S3 delete markers](https://docs.aws.amazon.com/AmazonS3/latest/userguide/DeleteMarker.html)
+
+```sh
+poetry run python -m axiom.storage_audit --delete-orphans 50
+```
 
 ### Database and media cutover procedure
 
 1. Pause learner writes and drain active ingestion on SQLite. Stop workers, take a consistent SQLite backup, and retain the matching uploads and avatars in private storage. Preserve the session signing key in the deployment's secret store so existing sessions can reopen.
 2. Migrate an empty PostgreSQL database, run `copy-sqlite` against the SQLite backup, and run `storage_transfer --source` against the original uploads with the new database and bucket configured. Verify an existing account, all six study modes, and authenticated PDF and audio playback before opening writes. Before PostgreSQL accepts learner writes, rollback can use the matching SQLite backup, local uploads and avatars, and previous application release.
 3. After enabling writes on PostgreSQL, quiesce web writes and workers before taking a paired backup. Use `pg_dump --format=custom` and archive the matching bucket objects with `storage_transfer --restore-to`, including staged inputs for any pending jobs. Retain the avatar copy alongside the backup. [PostgreSQL pg_dump](https://www.postgresql.org/docs/current/app-pgdump.html)
-4. Restore the dump into a fresh PostgreSQL database with `pg_restore --single-transaction --exit-on-error`. To restore bucket storage, import the matching media archive into a fresh bucket or prefix with `storage_transfer --source`. For local media fallback, keep the recovered PostgreSQL database, set `AXIOM_UPLOAD_DIR` to the matching media directory, and clear `AXIOM_S3_BUCKET` on web and workers. Restore avatars and check owner access, media playback, and job status before resuming workers and learner writes. This recovery path preserves changes saved after cutover. [PostgreSQL pg_restore](https://www.postgresql.org/docs/current/app-pgrestore.html)
+4. Restore the dump into a fresh PostgreSQL database with `pg_restore --single-transaction --exit-on-error`. To restore bucket storage, import the matching media archive into a fresh bucket or prefix with `storage_transfer --source`. For local media fallback, keep the recovered PostgreSQL database, set `AXIOM_UPLOAD_DIR` to the matching media directory, and clear `AXIOM_S3_BUCKET` on web and workers. Restore avatars, run `python -m axiom.storage_audit --check` against the recovered pair, and check owner access, media playback, and job status before resuming workers and learner writes. This recovery path preserves changes saved after cutover. [PostgreSQL pg_restore](https://www.postgresql.org/docs/current/app-pgrestore.html)
 
 Run the isolated rehearsal after building the frontend and placing `initdb`, `pg_ctl`, `pg_dump`, and `pg_restore` on your `PATH`:
 

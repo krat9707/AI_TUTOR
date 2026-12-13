@@ -11,8 +11,8 @@ from sqlalchemy import select
 from .config import open_database, settings
 from .models import IngestionJob, StudySession
 from .services import jobs
-from .services.media_sources import figures_key
-from .storage import LocalObjectStore, SourceSpool, make_storage, media_key
+from .services.media_sources import study_media_references
+from .storage import LocalObjectStore, SourceSpool, make_storage
 
 
 def _digest(stream, size, output=None):
@@ -76,17 +76,12 @@ def copy_referenced(database, source, target):
         rows = db.execute(select(StudySession.sid, StudySession.content_type, StudySession.pdf_filename,
                                  StudySession.figures_filename).execution_options(yield_per=200))
         for study in rows:
-            if study.content_type in {"audio", "pdf"} and study.pdf_filename:
-                key = media_key(study.sid, study.pdf_filename)
-                if key is None:
-                    raise RuntimeError("A saved study has an invalid media reference")
-                counts["media"] += _copy(source, target, key)
-            if study.content_type == "pdf":
-                key = figures_key(study)
-                if study.figures_filename and key is None:
-                    raise RuntimeError("A saved study has an invalid figures reference")
-                if key:
-                    counts["media"] += _copy(source, target, key, optional=study.figures_filename is None)
+            try:
+                references = list(study_media_references(study))
+            except ValueError as error:
+                raise RuntimeError(str(error)) from error
+            for key, optional in references:
+                counts["media"] += _copy(source, target, key, optional=optional)
         active = db.execute(select(IngestionJob.id, IngestionJob.input_size, IngestionJob.input_digest)
                             .where(IngestionJob.status.in_(jobs.ACTIVE)).execution_options(yield_per=200))
         for job_id, size, digest in active:

@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from stat import S_ISREG
 from tempfile import NamedTemporaryFile
 from typing import BinaryIO, Iterator, Protocol
 from uuid import UUID
@@ -38,6 +39,7 @@ class ObjectStore(Protocol):
     def stat(self, key: str) -> ObjectInfo: ...
     def open(self, key: str, *, byte_range: tuple[int, int] | None = None, etag: str = "") -> BinaryIO: ...
     def delete(self, key: str) -> None: ...
+    # An empty prefix lists root-level objects. A nonempty prefix lists a directory.
     def listed(self, prefix: str) -> Iterator[tuple[str, datetime]]: ...
     def close(self) -> None: ...
 
@@ -108,16 +110,16 @@ class LocalObjectStore:
         self.local_path(key).unlink(missing_ok=True)
 
     def listed(self, prefix):
-        directory = self.local_path(prefix.rstrip("/"))
+        directory = self.local_path(prefix.rstrip("/")) if prefix else self.root
         if directory.is_symlink():
             return
         for path in directory.glob("*"):
-            if path.is_symlink() or not path.is_file():
-                continue
             try:
-                yield f"{prefix}{path.name}", datetime.fromtimestamp(path.stat().st_mtime, UTC)
+                stat = path.stat(follow_symlinks=False)
             except FileNotFoundError:
                 continue
+            if S_ISREG(stat.st_mode):
+                yield f"{prefix}{path.name}", datetime.fromtimestamp(stat.st_mtime, UTC)
 
     def close(self):
         pass

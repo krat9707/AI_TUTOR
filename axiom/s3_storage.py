@@ -88,7 +88,10 @@ class S3ObjectStore:
         self._call(self.client.delete_object, **self._location(key))
 
     def listed(self, prefix):
-        options = {"Bucket": self.bucket, "Prefix": self.prefix + _key(prefix.rstrip("/")) + "/", "MaxKeys": 200}
+        folder = self.prefix + _key(prefix.rstrip("/")) + "/" if prefix else self.prefix
+        options = {"Bucket": self.bucket, "Prefix": folder, "MaxKeys": 200}
+        if not prefix:
+            options["Delimiter"] = "/"
         while True:
             result = self._call(self.client.list_objects_v2, **options)
             for obj in result.get("Contents", []):

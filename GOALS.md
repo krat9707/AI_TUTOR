@@ -38,6 +38,7 @@ Ship an industry-grade AI tutor with a documented architecture, tested learner w
 - `scripts/rehearse_cutover.py` runs in CI against disposable PostgreSQL and an S3 emulator. It reopens all six modes with a migrated account and existing login cookie, verifies ownership and saved work, and checks private media including PDF and audio range responses. It switches back to the SQLite snapshot before accepting new learner writes.
 - The PostgreSQL restore into a fresh database and bucket retains a note and recording saved after cutover. Local media fallback recovers an interrupted upload from its archived input once its lease expires. The original claim cannot publish after recovery.
 - The extended local rehearsal loaded 24 additional synthetic recordings (96 MiB) and archived 28 media objects and one staged input. Backup took about 0.22 seconds and restore about 0.40 seconds on local PostgreSQL 18.6 and the S3 emulator. The script emits JSON measurements. Hosted database and object-storage timings still need to be recorded.
+- `python -m axiom.storage_audit --check` checks saved media and active inputs on local storage or a private bucket prefix. The opt-in cleanup handles aged abandoned worker files and rechecks current references and leases before removal. Recovery verification runs the read-only audit after restoring data. Tests cover legacy files, running leases, a new reference during cleanup, missing objects, and paginated S3 listing. Hosted storage permissions and lifecycle remain staging checks.
 
 ## Staging deployment evidence
 

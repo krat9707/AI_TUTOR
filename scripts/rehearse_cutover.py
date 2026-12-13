@@ -35,6 +35,7 @@ from axiom.migrations.transfer import copy_sqlite
 from axiom.models import IngestionJob, StudySession, User, utc_now
 from axiom.services import jobs
 from axiom.storage import LocalObjectStore, SourceSpool, make_storage
+from axiom.storage_audit import audit_storage
 from axiom.storage_transfer import copy_referenced, main as transfer_media
 from axiom.worker import process_once
 from http_fixture import CSRFClient
@@ -357,6 +358,9 @@ class CutoverRehearsal(unittest.TestCase):
                 self.assertEqual(self.status(web, "audio", active_id)["status"], "running")
             for key in bulk_keys:
                 self.assertEqual(restored.stat(key).size, 44 + self.recording_mib * 1024 * 1024)
+            audit = audit_storage(recovered, restored, minimum_age=timedelta(days=1))
+            self.assertEqual(audit["integrity_errors"], 0)
+            self.assertEqual((audit["media_found"], audit["inputs_found"]), (expected["media"], expected["staged"]))
 
         # Keep PostgreSQL after accepting writes. Switch media to a verified local copy during recovery.
         fallback_dir = self.root / "recovered-local-media"

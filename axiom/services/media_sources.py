@@ -35,6 +35,21 @@ def figures_key(study):
     return None
 
 
+def study_media_references(study):
+    """Yield persisted media keys and whether a missing object is expected to be harmless."""
+    if study.content_type in {"audio", "pdf"} and study.pdf_filename:
+        key = media_key(study.sid, study.pdf_filename)
+        if key is None:
+            raise ValueError("A saved study has an invalid media reference")
+        yield key, False
+    if study.content_type == "pdf":
+        key = figures_key(study)
+        if study.figures_filename and key is None:
+            raise ValueError("A saved study has an invalid figures reference")
+        if key:
+            yield key, study.figures_filename is None
+
+
 def figures(storage, key):
     if key:
         try:

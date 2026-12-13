@@ -14,6 +14,7 @@ from axiom.models import IngestionJob, StudySession, User, utc_now
 from axiom.s3_storage import S3ObjectStore
 from axiom.services import jobs
 from axiom.storage import LocalObjectStore, SourceSpool, StorageUnavailable, make_storage, sweep_terminal_inputs
+from axiom.storage_audit import audit_storage
 from axiom.storage_transfer import copy_referenced
 from axiom.worker import process_once
 from http_fixture import CSRFClient, client_for, make_app
@@ -180,3 +181,29 @@ class SharedStorageTests(unittest.TestCase):
         self.assertEqual(target.stat(SourceSpool.key(job_id)).size, size)
         with self.assertRaises(FileNotFoundError):
             target.stat(SourceSpool.key(orphan))
+
+    def test_media_audit_paginates_and_keeps_s3_deletion_inside_the_configured_prefix(self):
+        fixture = self.root / "object"
+        fixture.write_bytes(b"fixture")
+        foreign = self.storage("other-deployment")
+        self.addCleanup(foreign.close)
+        keys = [f"{self.sid}_{uuid4()}_fixture.pdf" for _ in range(3)]
+        for key in keys:
+            self.worker_storage.put_file(key, fixture)
+        foreign.put_file(keys[0], fixture)
+        self.worker_storage.put_file(f"backup/{keys[0]}", fixture)
+        receipt = self.upload("notes.txt", b"Queued text")
+
+        list_objects = self.worker_storage.client.list_objects_v2
+
+        def page(**options):
+            return list_objects(**{**options, "MaxKeys": 2})
+
+        with patch.object(self.worker_storage.client, "list_objects_v2", side_effect=page) as listing:
+            report = audit_storage(self.worker, self.worker_storage, minimum_age=timedelta(), delete_limit=2)
+        self.assertGreater(listing.call_count, 1)
+        self.assertEqual((report["inputs_found"], report["orphan_media"], report["deleted"]), (1, 3, 2))
+        self.assertEqual(len(list(self.worker_storage.listed(""))), 1)
+        foreign.stat(keys[0])
+        self.worker_storage.stat(f"backup/{keys[0]}")
+        self.worker_storage.stat(SourceSpool.key(receipt))
