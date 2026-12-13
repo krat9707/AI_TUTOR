@@ -54,6 +54,17 @@ def check_ingress(client, origin, *, http_origin=None, google=False):
 
     login = client.get(origin.join("/login"))
     require(login.status_code == 200, f"/login returned HTTP {login.status_code}")
+    policy = {}
+    for directive in login.headers.get("Content-Security-Policy", "").split(";"):
+        tokens = directive.strip().split()
+        if tokens:
+            policy.setdefault(tokens[0], set(tokens[1:]))
+    require(policy.get("script-src") == {"'self'", "'wasm-unsafe-eval'"}
+            and policy.get("script-src-elem", {"'self'"}) <= {"'self'", "'none'"}
+            and policy.get("script-src-attr") == {"'none'"}
+            and policy.get("frame-ancestors") == {"'none'"}
+            and policy.get("object-src") == {"'none'"},
+            "/login should restrict scripts to Axiom and prevent embedding and plugins")
     hsts = re.search(r"(?:^|;)\s*max-age=(\d+)(?:;|$)", login.headers.get("Strict-Transport-Security", ""), re.I)
     require(hsts and int(hsts[1]) > 0, "/login should send a positive HSTS max-age")
     cache = {directive.strip().lower() for directive in login.headers.get("Cache-Control", "").split(",")}

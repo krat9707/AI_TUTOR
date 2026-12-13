@@ -12,6 +12,24 @@ from werkzeug.sansio.utils import get_host
 
 _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 SESSION_LIFETIME_SECONDS = 12 * 60 * 60
+_DOCUMENT_POLICY = "; ".join((
+    "default-src 'none'",
+    "base-uri 'none'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+    "object-src 'none'",
+    "script-src 'self' 'wasm-unsafe-eval'",
+    "script-src-attr 'none'",
+    "style-src 'self' https://fonts.googleapis.com",
+    "style-src-attr 'unsafe-inline'",
+    "font-src 'self' data: blob: https://fonts.gstatic.com",
+    "img-src 'self' data: blob: https:",
+    "media-src 'self' blob:",
+    "connect-src 'self'",
+    "frame-src https://www.youtube.com",
+    "worker-src 'self'",
+))
+_PDF_WORKER_POLICY = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'"
 
 
 def csrf_token(session) -> str:
@@ -119,8 +137,14 @@ class HTTPBoundary:
         async def secured(message):
             if message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
-                private = not scope["path"].startswith("/static/") or message["status"] >= 400
+                path = scope["path"]
+                private = not path.startswith("/static/") or message["status"] >= 400
                 headers.update(security_headers(self.production, private=private))
+                content_type = headers.get("content-type", "").split(";", 1)[0].strip().lower()
+                if content_type == "text/html":
+                    headers["Content-Security-Policy"] = _DOCUMENT_POLICY
+                elif path.startswith("/static/frontend/pdfjs/") and path.endswith("/legacy/build/pdf.worker.min.mjs"):
+                    headers["Content-Security-Policy"] = _PDF_WORKER_POLICY
             await send(message)
 
         return await self.app(scope, receive, secured)

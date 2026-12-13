@@ -13,7 +13,6 @@
   <div id="reader-root"></div>
   <script id="reader-data" type="application/json">{{ reader | tojson }}</script>
   <noscript>Enable JavaScript to use this workspace. <a href="/dashboard">Back to Dashboard</a></noscript>
-  <script>const SESSION_ID = {{ reader.sid | tojson }};</script>
-  <script src="{{ asset_url('js/ingestion_status.js') }}"></script>
+  <script src="{{ asset_url('js/ingestion_status.js', v=3) }}" data-session-id="{{ reader.sid }}"></script>
 </body>
 </html>

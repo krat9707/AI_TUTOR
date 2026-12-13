@@ -13,7 +13,6 @@
   <div id="study-root"></div>
   <script id="study-data" type="application/json">{{ study | tojson }}</script>
   <noscript>Enable JavaScript to use this workspace. <a href="/dashboard">Back to Dashboard</a></noscript>
-  <script>const SESSION_ID = {{ study.sid | tojson }};</script>
-  <script src="{{ asset_url('js/ingestion_status.js', v=2) }}"></script>
+  <script src="{{ asset_url('js/ingestion_status.js', v=3) }}" data-session-id="{{ study.sid }}"></script>
 </body>
 </html>

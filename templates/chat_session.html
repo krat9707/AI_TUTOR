@@ -13,7 +13,6 @@
 <body>
   <div id="chat-root" data-session-id="{{ sid }}" data-topic="{{ topic or '' }}"></div>
   <noscript>Enable JavaScript to use chat. <a href="/dashboard">Back to Dashboard</a></noscript>
-  <script>const SESSION_ID = {{ sid | tojson }};</script>
-  <script src="{{ asset_url('js/ingestion_status.js') }}"></script>
+  <script src="{{ asset_url('js/ingestion_status.js', v=3) }}" data-session-id="{{ sid }}"></script>
 </body>
 </html>

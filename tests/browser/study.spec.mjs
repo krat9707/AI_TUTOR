@@ -87,6 +87,26 @@ async function mockSpeech(page) {
   });
 }
 
+test('the browser policy blocks inline scripts while the sign-in page remains interactive', async ({ page }) => {
+  const response = await page.goto('/login');
+  expect(response.headers()['content-security-policy']).toContain("script-src 'self' 'wasm-unsafe-eval'");
+  await expect(page.getByRole('button', { name: /^sign in$/i })).toBeVisible();
+  await page.evaluate(() => {
+    window.axiomInlineFixture = false;
+    window.axiomBlockedInline = false;
+    document.addEventListener('securitypolicyviolation', event => {
+      if (event.blockedURI === 'inline' && event.effectiveDirective.startsWith('script-src')) {
+        window.axiomBlockedInline = true;
+      }
+    });
+    const script = document.createElement('script');
+    script.textContent = 'window.axiomInlineFixture = true;';
+    document.body.append(script);
+  });
+  await expect.poll(() => page.evaluate(() => window.axiomBlockedInline)).toBe(true);
+  expect(await page.evaluate(() => window.axiomInlineFixture)).toBe(false);
+});
+
 test('Text reader keeps highlights, notes, and summaries when reopened and navigates to generated chapters', async ({ page, browserName }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -429,8 +449,10 @@ test('PDF upload survives reopen with correctly placed highlights and OCR fallba
   }).toBe('succeeded');
 
   await page.goto('/history');
+  const workerPolicy = page.waitForResponse(response => response.url().endsWith('/legacy/build/pdf.worker.min.mjs'));
   await page.getByRole('link', { name: /Browser fixture PDF/ }).click();
   await expect(page.locator('#total-pages')).toHaveText('2');
+  expect((await workerPolicy).headers()['content-security-policy']).toContain("connect-src 'self'");
   const first = page.locator('#pdf-page-1');
   await expect(first.locator('.pdf-ann-layer')).toBeAttached();
   await expect(first.locator('canvas')).toBeVisible();
@@ -484,9 +506,15 @@ test('Scanned PDF reopens OCR highlights, notes, and chat and supports chapters 
   const scan = await page.request.get('/_fixtures/scanned.pdf');
   await expect(scan).toBeOK();
   const upload = await page.request.post(api + '/upload_doc', {
-    headers, multipart: { file: { name: 'scan.pdf', mimeType: 'application/pdf', buffer: await scan.body() } },
+    headers: { ...headers, Prefer: 'respond-async' },
+    multipart: { file: { name: 'scan.pdf', mimeType: 'application/pdf', buffer: await scan.body() } },
   });
-  await expect(upload).toBeOK();
+  expect(upload.status()).toBe(202);
+  const { job_id: jobId } = await upload.json();
+  await expect.poll(async () => {
+    const response = await page.request.get(`${api}/ingestion/${jobId}`);
+    return (await response.json()).status;
+  }).toBe('succeeded');
   const original = await page.request.post(api + '/annotations', {
     headers, data: { annotations: [{ id: 7, text: 'Legacy scan', page: 0, rects: [], color: 'yellow' }] },
   });

@@ -50,6 +50,12 @@ Ship an industry-grade AI tutor with a documented architecture, tested learner w
 - The single-host staging manifest packages explicit migration, web readiness, and worker shutdown around one image reference. Docker Compose 2.39.4 validated its configuration. The authenticated HTTPS check reopened all six workspaces, ran the separate ingestion worker on PDF, text, audio, and YouTube fixtures, verified range requests and tenant isolation, and removed the temporary spaces. This run used local PostgreSQL over verified TLS, local media, and fixture responses for audio and YouTube.
 - The remaining staging gates are deploying to a designated environment, signing in with a real test OAuth client, using hosted PostgreSQL over verified TLS, verifying a real bucket with scoped workload access, and timing backup and restore against representative data volume.
 
+## Browser security policy evidence
+
+- HTML pages enforce a Content Security Policy that blocks inline JavaScript, confines scripts and API requests to the app origin, and prevents other sites from framing Axiom. The bundled PDF worker has a separate policy for same-origin fetches and WebAssembly decoding.
+- The browser suite exercises policy enforcement, PDF rendering and annotations, and YouTube initialization, retry, and playback controls. The local HTTPS staging check also verifies the policy on the login page. Confirm the delivered headers and real YouTube playback through hosted ingress.
+- The Python lockfile was updated for published dependency advisories. A fresh installation with the PostgreSQL, S3, and storage test dependencies reported zero known advisories in `pip-audit`. The frontend production dependency scan also reported zero. [PyPA audit tool](https://github.com/pypa/pip-audit) · [Agno advisory and affected versions](https://github.com/advisories/GHSA-82m5-3pcp-hccq)
+
 ## Retrieval evaluation evidence
 
 - Source search combines local BM25 and same-model vector ranks before reranking. Cloudflare remains the first provider for embeddings and reranking, with Voyage as fallback. The private source cache stores each embedding model independently so a quota switch and worker restart can reuse both sets of vectors.

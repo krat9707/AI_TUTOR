@@ -1,9 +1,10 @@
 /* Follow a pending source job on a reopened study session. */
+const ingestionSessionId = document.currentScript?.dataset.sessionId;
 window.addEventListener('DOMContentLoaded', async () => {
-  if (typeof SESSION_ID === 'undefined') return;
+  if (!ingestionSessionId) return;
   let data;
   try {
-    const response = await axiomFetch(`/api/session/${encodeURIComponent(SESSION_ID)}/data`);
+    const response = await axiomFetch(`/api/session/${encodeURIComponent(ingestionSessionId)}/data`);
     if (!response.ok) return;
     data = await response.json();
   } catch (_) { return; }
@@ -29,7 +30,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   async function follow(jobId, status) {
     statusText(status);
     const result = await axiomWaitForIngestion(
-      SESSION_ID, jobId, statusText, isYouTube ? {queueTimeoutMs: 45_000, timeoutMs: 5 * 60_000} : undefined,
+      ingestionSessionId, jobId, statusText, isYouTube ? {queueTimeoutMs: 45_000, timeoutMs: 5 * 60_000} : undefined,
     );
     if (result.ok) {
       location.reload();
@@ -85,7 +86,7 @@ window.addEventListener('DOMContentLoaded', async () => {
           }
           key.value = '';
         }
-        const path = '/api/session/' + encodeURIComponent(SESSION_ID) + '/ingestion/' + encodeURIComponent(jobId) + '/retry';
+        const path = '/api/session/' + encodeURIComponent(ingestionSessionId) + '/ingestion/' + encodeURIComponent(jobId) + '/retry';
         const response = await axiomFetch(path, {method: 'POST'});
         const receipt = await response.json();
         if (response.status === 202 && typeof receipt.job_id === 'string') {
