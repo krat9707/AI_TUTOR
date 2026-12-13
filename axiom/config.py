@@ -33,6 +33,7 @@ def settings(overrides=None):
         "AXIOM_PROVIDER_EVENTS": os.getenv("AXIOM_PROVIDER_EVENTS", "1") == "1",
         "AXIOM_TUTOR_QUEUE_SIZE": int(os.getenv("AXIOM_TUTOR_QUEUE_SIZE", "16")),
         "AXIOM_TUTOR_QUEUE_WAIT_SECONDS": float(os.getenv("AXIOM_TUTOR_QUEUE_WAIT_SECONDS", "5")),
+        "AXIOM_UPLOAD_CONCURRENCY": int(os.getenv("AXIOM_UPLOAD_CONCURRENCY", "8")),
         "AXIOM_LOGIN_NETWORK_BURST": int(os.getenv("AXIOM_LOGIN_NETWORK_BURST", "120")),
         "AXIOM_LOGIN_ACCOUNT_BURST": int(os.getenv("AXIOM_LOGIN_ACCOUNT_BURST", "10")),
         "AXIOM_SIGNUP_NETWORK_BURST": int(os.getenv("AXIOM_SIGNUP_NETWORK_BURST", "30")),

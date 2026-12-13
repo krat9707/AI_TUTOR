@@ -10,10 +10,12 @@ import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from textwrap import dedent
 from unittest.mock import patch
+from uuid import uuid4
 
 from sqlalchemy import select
 
@@ -23,6 +25,7 @@ from axiom.models import IngestionJob, StudySession, utc_now
 from axiom.services import jobs
 from axiom.storage import LocalObjectStore, SourceSpool, sweep_terminal_inputs
 from axiom.worker import process_once
+from scripts.media_fixture import wav_fixture
 
 
 class IngestionTests(unittest.TestCase):
@@ -235,10 +238,29 @@ class IngestionTests(unittest.TestCase):
         self.assertFalse(self.staged_path(cancelled).exists())
         self.assertTrue(self.staged_path(active).exists())
 
+    def test_audio_queued_before_validation_is_rejected_by_the_worker(self):
+        job = str(uuid4())
+        plain_text = b"This is not a recording"
+        staged = self.staged_path(job)
+        staged.parent.mkdir(parents=True, exist_ok=True)
+        staged.write_bytes(plain_text)
+        with self.worker.transaction() as db:
+            study = db.scalar(select(StudySession).where(StudySession.sid == self.sid))
+            study.raw_text = "Keep my source"
+            jobs.enqueue(db, study, job, "prior.wav", sha256(plain_text).hexdigest(), len(plain_text))
+
+        with patch("axiom.services.audio_ingestion.transcribe_audio") as provider:
+            self.assertTrue(process_once(self.worker, str(self.uploads), job))
+            provider.assert_not_called()
+        result = self.status(job).json()
+        self.assertEqual((result["status"], result["error_code"]), ("failed", "invalid_audio_format"))
+        with self.worker.session() as db:
+            self.assertEqual(db.scalar(select(StudySession.raw_text).where(StudySession.sid == self.sid)), "Keep my source")
+
     def test_audio_job_retries_after_restart_and_supersedes_document_job(self):
         pending = self.enqueue(b"Pending doc")
         work = jobs.claim(self.worker, pending)
-        payload = b"synthetic-audio-fixture"
+        payload = wav_fixture()
         with patch("axiom.services.audio_ingestion.transcribe_audio",
                    side_effect=[None, "Synthetic audio transcript"]) as provider:
             response = self.client.post(

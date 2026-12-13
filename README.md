@@ -115,6 +115,8 @@ poetry run python scripts/evaluate_retrieval.py --check
 
 Add `--pgvector` for a comparison against PostgreSQL full-text search and exact vector search in a disposable cluster. Install `poetry install -E postgres`, place `initdb` and `pg_ctl` on `PATH`, and make pgvector available to that PostgreSQL installation. With PostgreSQL 18 or later, `--extension-dir` can point to a separate directory containing the `extension/` subdirectory. `--chunks-per-source` controls corpus size. Axiom uses local hybrid ranking in the application. [pgvector hybrid search](https://github.com/pgvector/pgvector#hybrid-search) · [PostgreSQL extension search paths](https://www.postgresql.org/docs/18/extend-pgxs.html)
 
+Each source can submit up to four embedding batches at a time. A failed batch stops later submissions. Sources above `AXIOM_MAX_EMBEDDING_CHUNKS` (4,096 by default) remain searchable using BM25 and the existing short-list reranker. This keeps their full text available for study while bounding hosted embedding work. Set the same value for web and worker processes.
+
 ### Tutor answer evaluation
 
 CI asks 12 questions through the authenticated tutor endpoint against synthetic PDF, text, audio, and YouTube sources. It checks for required excerpts in the prompt, expected facts in the answer, and acknowledgment when the source lacks the answer. Negative controls check that the rubric rejects known wrong or unsupported replies. The default run uses a disposable database, local retrieval, and predetermined replies with network access blocked.
@@ -189,7 +191,7 @@ With `initdb` and `pg_ctl` on your PATH, run `poetry run python scripts/test_pos
 
 ### Capacity rehearsal
 
-CI drives a synthetic tutor burst, study reads, note saves, and text uploads against the ASGI app and disposable PostgreSQL. It checks that excess tutor requests get a retry response, database connections return after pressure, and independent workers drain the durable queue. The report includes p50 and p95 latency, queue depth, upload throughput while draining, and peak database connections. It uses in-process HTTP and a deterministic provider delay.
+CI drives a synthetic tutor burst, study reads, note saves, and text uploads against the ASGI app and disposable PostgreSQL. It checks that excess tutor requests get a retry response, uploads retry after an admission refusal, database connections return after pressure, and independent workers drain the durable queue. The report includes p50 and p95 latency, queue depth, upload admission retries, upload throughput while draining, and peak database connections. It uses in-process HTTP and a deterministic provider delay.
 
 ```sh
 poetry run python scripts/rehearse_capacity.py
@@ -202,6 +204,8 @@ poetry run python scripts/rehearse_capacity.py --learners 64 --active 6 --waitin
 The relational transfer command `poetry run python -m axiom.migrations copy-sqlite --source /path/to/backup.db` requires an explicitly configured, already-migrated, empty `DATABASE_URL` target. It copies a consistent read-only SQLite snapshot, checks each table's row counts and digests, preserves primary keys and password hashes, and refuses a nonempty destination or active ingestion jobs. Pair the database transfer with the media and avatar copies below.
 
 Web and worker must point to the same database. PDF, text, audio, and YouTube jobs report durable status, use renewable leases and bounded retries, and publish against the current source revision. The owning account can reopen a pending session to follow progress. YouTube quota failures can be retried from the same session after updating the Supadata key.
+
+The web process accepts up to eight concurrent multipart uploads by default. `AXIOM_UPLOAD_CONCURRENCY` sets the limit. When slots are full, the server returns HTTP 503 with `Retry-After` before reading the new upload body. The source upload client retries that response up to twice. The 32 MiB request cap applies to PDF and text forms, including multipart headers. Audio and avatar files have limits of 25 MB and 5 MiB, respectively. Incomplete forms and mismatched PDF or audio signatures are rejected before a source job is queued. [OWASP file upload guidance](https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html)
 
 #### Personal Supadata keys
 

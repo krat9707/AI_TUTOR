@@ -14,6 +14,7 @@ from tempfile import NamedTemporaryFile
 from typing import BinaryIO, Iterator, Protocol
 from uuid import UUID
 
+from .media_types import AUDIO_TYPES, HEADER_BYTES, matches_audio_header, matches_pdf_header
 from .services.errors import ServiceError
 
 MAX_DOCUMENT_BYTES = 32 * 1024 * 1024
@@ -149,10 +150,13 @@ class SourceSpool:
                 file.write(block)
             if size == 0:
                 raise ServiceError(f"Empty {source_label.lower()}")
-            if extension == "pdf":
+            if extension == "pdf" or extension in AUDIO_TYPES:
                 file.seek(0)
-                if b"%PDF-" not in file.read(1024):
+                header = file.read(HEADER_BYTES)
+                if extension == "pdf" and not matches_pdf_header(header):
                     raise ServiceError("File is not a PDF", 415)
+                if extension in AUDIO_TYPES and not matches_audio_header(extension, header):
+                    raise ServiceError("The audio contents do not match the file format.", 415, code="invalid_audio_format")
             file.flush()
             self.storage.put_file(key, Path(file.name))
         return digest.hexdigest(), size

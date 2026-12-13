@@ -18,6 +18,7 @@ from axiom.storage_audit import audit_storage
 from axiom.storage_transfer import copy_referenced
 from axiom.worker import process_once
 from http_fixture import CSRFClient, client_for, make_app, session_cookie
+from scripts.media_fixture import wav_fixture
 
 
 @unittest.skipUnless(find_spec("moto") and find_spec("boto3"), "Install the storage-test dependency group")
@@ -108,7 +109,7 @@ class SharedStorageTests(unittest.TestCase):
             denied = reader.get(url, headers={"Cookie": f"session={signed}"})
             self.assertEqual(denied.status_code, 404)
 
-        audio = b"synthetic WAV recording"
+        audio = wav_fixture()
         replacement = self.upload("lecture.wav", audio, audio=True)
         with (
             patch("axiom.services.audio_ingestion.transcribe_audio", return_value="Shared transcript"),
@@ -123,7 +124,7 @@ class SharedStorageTests(unittest.TestCase):
         with patch("axiom.services.audio_ingestion.transcribe_audio", return_value="Shared transcript"):
             updated = self.process(replacement)
         audio_url = updated["result"]["audio_url"]
-        self.assertEqual(reader.get(audio_url, headers={"Range": "bytes=0-8"}).content, b"synthetic")
+        self.assertEqual(reader.get(audio_url, headers={"Range": "bytes=0-8"}).content, audio[:9])
         with self.assertRaises(FileNotFoundError):
             self.worker_storage.stat(filename)
         self.assertEqual(self.web.post(f"{self.route}/clear_docs").status_code, 200)

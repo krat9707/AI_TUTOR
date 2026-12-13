@@ -4,7 +4,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..media import AUDIO_TYPES
+from ..media_types import AUDIO_TYPES
 from ..storage import media_key
 from .errors import ServiceError
 

@@ -1,7 +1,9 @@
 """Chunk study material and retrieve context with embeddings or BM25."""
 
 import hashlib
+import heapq
 import math
+import os
 import re
 from collections import Counter, defaultdict
 from threading import Lock
@@ -61,6 +63,9 @@ class RAGHelper:
 
     def __init__(self, cache_dir: Optional[str] = None):
         self.cache_dir = cache_dir
+        self._embedding_limit = int(os.getenv("AXIOM_MAX_EMBEDDING_CHUNKS", "4096"))
+        if self._embedding_limit < 0:
+            raise ValueError("AXIOM_MAX_EMBEDDING_CHUNKS must be nonnegative")
         self.chunks            : List[str]            = []
         self._vectors_by_model: dict[str, np.ndarray] = {}
         self.source_text = ""
@@ -147,6 +152,8 @@ class RAGHelper:
             return vectors
 
     def _build_index(self) -> None:
+        if len(self.chunks) > self._embedding_limit:
+            return
         for model, key in embedding_models().items():
             if self._index_for_model(model, key) is not None:
                 return
@@ -166,7 +173,7 @@ class RAGHelper:
         self._source_key = source_key or (_text_hash(raw_text) if raw_text else "")
         self._source_cached = False
 
-        if chunks and embedding_models(include_rate_limited=True):
+        if 0 < len(chunks) <= self._embedding_limit and embedding_models(include_rate_limited=True):
             if not self.restore_cache(self._source_key, raw_text):
                 self._build_index()
 
@@ -209,6 +216,8 @@ class RAGHelper:
     # ── Retrieval ─────────────────────────────────────────────────────────
 
     def _semantic_scores(self, question: str) -> np.ndarray | None:
+        if len(self.chunks) > self._embedding_limit:
+            return None
         for model, key in embedding_models().items():
             vector = embed_query(question, key, model)
             if vector is not None:
@@ -232,7 +241,7 @@ class RAGHelper:
         if self._lexical_index is None:
             self._lexical_index = _BM25Index(self.chunks)
         scores = self._lexical_index.scores(question)
-        lexical = sorted(range(len(scores)), key=lambda i: -scores[i])[:candidate_limit]
+        lexical = heapq.nlargest(candidate_limit, range(len(scores)), key=scores.__getitem__)
         lexical_matches = [i for i in lexical if scores[i] > 0]
         if semantic is not None:
             semantic_rank = np.argsort(-semantic, kind="stable")[:candidate_limit].tolist()

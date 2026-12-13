@@ -4,14 +4,13 @@ from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 import json
 from pathlib import Path
 
-from anyio import CapacityLimiter, to_thread
+from anyio import CapacityLimiter, Semaphore, WouldBlock, to_thread
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from sqlalchemy.exc import TimeoutError as DatabasePoolTimeout
 from starlette.datastructures import UploadFile
-from starlette.formparsers import MultiPartException, MultiPartParser
-from werkzeug.exceptions import BadRequest, HTTPException, RequestEntityTooLarge, UnsupportedMediaType
+from werkzeug.exceptions import BadRequest, HTTPException, UnsupportedMediaType
 from werkzeug.http import parse_options_header
 from starlette.staticfiles import StaticFiles
 
@@ -20,6 +19,7 @@ from .ai.cooldowns import use_provider_cooldowns
 from .ai.provider_events import enable_provider_events
 from .ai.providers import available_models, get_doc_models
 from .health import database_ready
+from .media_types import AUDIO_UPLOAD_LIMIT
 from .media_response import media_response
 from .schemas import LoginRequest, ModelRequest, NotesRequest, ProfileRequest, RegisterRequest, SessionCreateRequest, validate_payload
 from .pages import register_pages
@@ -28,18 +28,10 @@ from .security import HTTPBoundary, SessionCookies, csrf_rejection
 from .services import accounts, auth_sessions, documents, google_login as google, jobs, media_sources, sessions, uploads as source_uploads, youtube
 from .services.errors import ServiceError
 from .services.provider_credentials import ProviderCredentials
-from .storage import StorageUnavailable, make_storage
+from .storage import MAX_DOCUMENT_BYTES, StorageUnavailable, make_storage
 from .tutor_capacity import TutorBusy, TutorCapacity
 from .tutor_routes import TUTOR_ROUTES
-
-
-async def _limited_body(request: Request, limit):
-    size = 0
-    async for chunk in request.stream():
-        size += len(chunk)
-        if limit is not None and size > limit:
-            raise RequestEntityTooLarge()
-        yield chunk
+from .upload_form import limited_body, multipart_form
 
 
 @asynccontextmanager
@@ -50,28 +42,10 @@ async def _json_body(request: Request, limit):
         yield None
         return
     body = bytearray()
-    async with aclosing(_limited_body(request, limit)) as stream:
+    async with aclosing(limited_body(request, limit)) as stream:
         async for chunk in stream:
             body.extend(chunk)
     yield body
-
-
-@asynccontextmanager
-async def _multipart_form(request: Request, limit):
-    media_type, _ = parse_options_header(request.headers.get("content-type", ""))
-    if media_type.lower() != "multipart/form-data":
-        yield None
-        return
-    async with aclosing(_limited_body(request, limit)) as stream:
-        try:
-            form = await MultiPartParser(request.headers, stream, max_files=1, max_fields=8,
-                                         max_part_size=16 * 1024).parse()
-        except MultiPartException:
-            raise BadRequest("Invalid upload form.") from None
-    try:
-        yield form
-    finally:
-        await form.close()
 
 
 def _uploaded_file(form, field):
@@ -92,6 +66,10 @@ def create_asgi_app(config=None):
                                    config["AXIOM_TUTOR_QUEUE_WAIT_SECONDS"])
     limits = RequestRateLimits(config)
     media_limiter = CapacityLimiter(4)
+    upload_concurrency = config["AXIOM_UPLOAD_CONCURRENCY"]
+    if upload_concurrency < 1:
+        raise ValueError("AXIOM_UPLOAD_CONCURRENCY must be positive")
+    upload_slots = Semaphore(upload_concurrency, max_value=upload_concurrency)
     cookies = SessionCookies(config["SECRET_KEY"], secure=production)
     provider_credentials = ProviderCredentials(config["AXIOM_CREDENTIAL_KEY"])
     database = open_database(config)
@@ -149,20 +127,29 @@ def create_asgi_app(config=None):
             return None, session_response({"error": error}, 403, login_state)
         return login_state, None
 
-    async def session_endpoint(request: Request, operation, *args, body_loader=None, upload_sid=None, limiter=None,
-                               account_required=True, generates=False):
+    async def session_endpoint(request: Request, operation, *args, body_loader=None, upload_max=None, upload_sid=None,
+                               limiter=None, account_required=True, generates=False):
         login_state, rejection = login_boundary(request)
         if rejection is not None:
             return rejection
         if account_required and login_state.get("user_id") is None:
             return session_response({"error": "Not authenticated"}, 401, login_state)
-        if upload_sid is not None:
-            rejected = await run_in_threadpool(check_upload_owner, login_state, upload_sid)
-            if rejected is not None:
-                return rejected
         try:
             async with AsyncExitStack() as stack:
-                if body_loader is not None:
+                if upload_max is not None:
+                    try:
+                        upload_slots.acquire_nowait()
+                    except WouldBlock:
+                        error = ServiceError("Too many uploads are in progress. Please retry in a moment.", 503, code="upload_busy")
+                        response = JSONResponse(error.payload(), status_code=503, headers={"Retry-After": "1"})
+                        return cookies.save(login_state, response)
+                    stack.callback(upload_slots.release)
+                    rejected = await run_in_threadpool(check_upload_access, login_state, upload_sid)
+                    if rejected is not None:
+                        return rejected
+                    body = await stack.enter_async_context(multipart_form(request, max_body_size, upload_max))
+                    args = (*args, body)
+                elif body_loader is not None:
                     body = await stack.enter_async_context(body_loader(request, max_body_size))
                     args = (*args, body)
                 if generates:
@@ -177,17 +164,18 @@ def create_asgi_app(config=None):
         except HTTPException as error:
             return session_response({"ok": False, "error": error.description}, error.code, login_state)
 
-    def check_upload_owner(login_state, sid):
-        # Verify ownership before parsing large uploads and again when submitting the job.
+    def check_upload_access(login_state, sid):
+        # Check the session and any study ownership before reading the upload body.
         with database.session() as db:
             account = auth_sessions.account_from_session(db, login_state)
             if account is None:
                 return session_response({"error": "Not authenticated"}, 401, login_state)
-            try:
-                sessions.get_owned(db, account.id, sid)
-            except ServiceError as error:
-                return session_response(error.payload(), error.status, login_state)
-            limits.take(db, limits.source, account.id)
+            if sid is not None:
+                try:
+                    sessions.get_owned(db, account.id, sid)
+                except ServiceError as error:
+                    return session_response(error.payload(), error.status, login_state)
+                limits.take(db, limits.source, account.id)
         return None
 
     def run_operation(request, operation, login_state, account_required, *args):
@@ -278,7 +266,7 @@ def create_asgi_app(config=None):
     async def upload_doc(request: Request, sid: str):
         respond_async = production or "respond-async" in request.headers.get("Prefer", "").lower()
         return await session_endpoint(request, submit_document, sid, respond_async,
-                                      body_loader=_multipart_form, upload_sid=sid)
+                                      upload_max=MAX_DOCUMENT_BYTES, upload_sid=sid)
 
     @app.api_route("/api/session/{sid}/annotations", methods=["GET", "HEAD"])
     async def read_annotations(request: Request, sid: str):
@@ -408,7 +396,7 @@ def create_asgi_app(config=None):
                 raise ServiceError("No file provided")
             url = accounts.save_avatar(db, user, avatars, uploaded.filename, uploaded.file)
             return {"ok": True, "avatar_url": url}
-        return await session_endpoint(request, save, body_loader=_multipart_form)
+        return await session_endpoint(request, save, upload_max=accounts.AVATAR_LIMIT)
 
     @app.post("/api/user/supadata_key")
     async def save_provider_key(request: Request):
@@ -450,7 +438,7 @@ def create_asgi_app(config=None):
             title = form.get("title")
             return source_uploads.upload_audio(database, db, study, uploaded.filename, uploaded.file, uploads,
                                                title if isinstance(title, str) else "", storage=storage, respond_async=respond_async)
-        return await session_endpoint(request, upload, body_loader=_multipart_form, upload_sid=sid, limiter=media_limiter)
+        return await session_endpoint(request, upload, upload_max=AUDIO_UPLOAD_LIMIT, upload_sid=sid, limiter=media_limiter)
 
     @app.api_route("/api/session/{sid}/audio/{filename}", methods=["GET", "HEAD"])
     async def serve_audio(request: Request, sid: str, filename: str):

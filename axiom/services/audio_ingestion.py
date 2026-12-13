@@ -5,9 +5,11 @@ from pathlib import Path
 
 from ..ai.retrieval import RAGHelper
 from ..media import transcribe_audio
+from ..media_types import HEADER_BYTES, matches_audio_header
 from ..source_state import invalidate_source_artifacts
 from ..storage import write_bytes_atomically
 from .document_ingestion import source_key
+from .errors import ServiceError
 from .jobs import Claim
 
 
@@ -46,6 +48,9 @@ class PreparedAudio:
 
 def prepare_audio(work: Claim, source: Path, uploads: Path):
     audio = source.read_bytes()
+    extension = Path(work.name).suffix.lower().removeprefix(".")
+    if not matches_audio_header(extension, audio[:HEADER_BYTES]):
+        raise ServiceError("The audio contents do not match the file format.", 415, code="invalid_audio_format")
     key = source_key(work.owner_identity, "audio:" + work.digest)
     cache = uploads / f"transcript_{key}.txt"
     try:

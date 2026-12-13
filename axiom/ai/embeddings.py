@@ -2,7 +2,7 @@
 
 import logging
 import os
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextvars import copy_context
 
 import numpy as np
@@ -16,6 +16,7 @@ VOYAGE_MODELS = {EMBED_MODEL, "voyage-4", "voyage-4-large", "voyage-code-4"}
 CLOUDFLARE_MODEL = "@cf/baai/bge-m3"
 BATCH_SIZE = 128
 DIMENSIONS = 1024
+_BATCH_CONCURRENCY = 4
 
 
 def voyage_embedding_model() -> str:
@@ -66,18 +67,26 @@ def embed_chunks(texts: list[str], api_key: str, model: str = EMBED_MODEL) -> np
     if not texts:
         return np.zeros((0, DIMENSIONS), dtype=np.float32)
 
-    batches = [texts[i:i + BATCH_SIZE] for i in range(0, len(texts), BATCH_SIZE)]
-    with ThreadPoolExecutor() as pool:
-        futures = [pool.submit(copy_context().run, _embed_batch, batch, api_key, "document", model) for batch in batches]
-        vectors = []
-        for future in futures:
-            batch_vectors = future.result()
-            if batch_vectors is None:
-                for pending in futures:
-                    pending.cancel()
-                return None
-            vectors.append(batch_vectors)
-    return np.concatenate(vectors)
+    vectors = np.empty((len(texts), DIMENSIONS), dtype=np.float32)
+    window = _BATCH_CONCURRENCY * BATCH_SIZE
+    with ThreadPoolExecutor(max_workers=_BATCH_CONCURRENCY) as pool:
+        for start in range(0, len(texts), window):
+            stop = min(start + window, len(texts))
+            futures = {}
+            for offset in range(start, stop, BATCH_SIZE):
+                batch = texts[offset:offset + BATCH_SIZE]
+                future = pool.submit(copy_context().run, _embed_batch, batch, api_key, "document", model)
+                futures[future] = offset
+            # Stop before submitting further batches when a provider fails.
+            for future in as_completed(futures):
+                batch_vectors = future.result()
+                if batch_vectors is None:
+                    for pending in futures:
+                        pending.cancel()
+                    return None
+                offset = futures[future]
+                vectors[offset:offset + len(batch_vectors)] = batch_vectors
+    return vectors
 
 
 def embed_query(text: str, api_key: str, model: str = EMBED_MODEL) -> np.ndarray | None:

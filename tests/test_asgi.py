@@ -1,5 +1,6 @@
 """ASGI HTTP, authentication, and cross-account regression tests."""
 
+import asyncio
 import base64
 import json
 import os
@@ -18,8 +19,10 @@ from axiom.ai.assistant import StudyAssistantHandler
 from axiom.models import IngestionJob, Interaction, StudySession, SupadataCredential, User
 from axiom.services import jobs
 from axiom.services.provider_credentials import stored_supadata_key
+from axiom.storage import SOURCE_PREFIX
 from axiom.worker import process_once
 from http_fixture import session_cookie
+from scripts.media_fixture import wav_fixture
 
 
 class ASGITests(unittest.IsolatedAsyncioTestCase):
@@ -30,6 +33,7 @@ class ASGITests(unittest.IsolatedAsyncioTestCase):
         self.config = {
             "TESTING": True, "AXIOM_ENV": "production", "SECRET_KEY": "fixture-only-" * 3,
             "AXIOM_TRUSTED_HOSTS": ("axiom.example.test",), "MAX_CONTENT_LENGTH": 512,
+            "AXIOM_UPLOAD_CONCURRENCY": 1,
             "DATABASE_URL": f"sqlite:///{directory / 'fixture.db'}",
             "UPLOAD_FOLDER": str(directory / "uploads"),
             "AVATAR_FOLDER": str(directory / "avatars"),
@@ -189,7 +193,7 @@ class ASGITests(unittest.IsolatedAsyncioTestCase):
         uploads = Path(self.config["UPLOAD_FOLDER"])
         (uploads / pdf.pdf_filename).write_bytes(b"%PDF-fixture")
         (uploads / f"{pdf.sid}_figures.json").write_text('[{"page": 1}]')
-        audio_source = b"synthetic audio"
+        audio_source = wav_fixture()
         path = f"/api/session/{audio.sid}"
         pdf_path = "/api/session/fixture-pdf"
         headers = self.credentials(owner)
@@ -228,6 +232,73 @@ class ASGITests(unittest.IsolatedAsyncioTestCase):
             with self.database.session() as db:
                 saved = db.get(StudySession, audio.id)
                 self.assertEqual((saved.topic, saved.raw_text), ("Lecture", "A saved transcript"))
+
+    async def test_upload_validation_preserves_the_previous_source(self):
+        with self.database.transaction() as db:
+            owner = User(username="owner", email="owner@example.test", password="fixture-hash")
+            study = StudySession(user=owner, topic="Existing source", content_type="text", raw_text="Keep these notes")
+            db.add(study)
+
+        path = f"/api/session/{study.sid}"
+        headers = self.credentials(owner)
+        multipart = {**headers, "Content-Type": "multipart/form-data; boundary=fixture"}
+        unfinished = (b'--fixture\r\nContent-Disposition: form-data; name="file"; filename="valid.txt"\r\n\r\n'
+                      b'Accepted-looking text\r\n--fixture\r\nContent-Disposition: form-data; name="note"\r\n\r\npending')
+        invalid_form = await self.client.post(f"{path}/upload_doc", content=unfinished, headers=multipart)
+        self.assertEqual(invalid_form.status_code, 400)
+
+        with patch("axiom.services.audio_ingestion.transcribe_audio") as provider:
+            mislabelled = await self.client.post(f"{path}/upload_audio", headers=headers,
+                                                files={"audio": ("renamed.wav", b"plain text", "audio/wav")})
+            self.assertEqual((mislabelled.status_code, mislabelled.json()["error_code"]), (415, "invalid_audio_format"))
+            provider.assert_not_called()
+
+        partial = wav_fixture()
+        with patch("axiom.asgi.AUDIO_UPLOAD_LIMIT", len(partial) - 1):
+            over_limit = await self.client.post(f"{path}/upload_audio", headers=headers, files={"audio": ("valid.wav", partial)})
+        self.assertEqual(over_limit.status_code, 413)
+
+        self.assertEqual(list(self.asgi.state.storage.listed(SOURCE_PREFIX)), [])
+        with self.database.session() as db:
+            self.assertEqual(db.query(IngestionJob).count(), 0)
+            self.assertEqual(db.get(StudySession, study.id).raw_text, "Keep these notes")
+
+    async def test_busy_upload_rejects_new_bodies_and_releases_the_slot(self):
+        with self.database.transaction() as db:
+            owner = User(username="owner", email="owner@example.test", password="fixture-hash")
+            study = StudySession(user=owner, topic="Concurrent requests", content_type="text")
+            db.add(study)
+
+        path = f"/api/session/{study.sid}"
+        headers = self.credentials(owner)
+        multipart = {**headers, "Content-Type": "multipart/form-data; boundary=fixture"}
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def held_body():
+            entered.set()
+            yield b'--fixture\r\nContent-Disposition: form-data; name="file"; filename="first.txt"\r\n\r\nFirst lesson'
+            await release.wait()
+            yield b"\r\n--fixture--\r\n"
+
+        async def unread_body():
+            self.fail("An overloaded upload must not read the request body")
+            yield b""
+
+        first = asyncio.create_task(self.client.post(f"{path}/upload_doc", headers=multipart, content=held_body()))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            busy = await self.client.post(f"{path}/upload_doc", headers=multipart, content=unread_body())
+            self.assertEqual((busy.status_code, busy.json()["error_code"], busy.headers["Retry-After"]),
+                             (503, "upload_busy", "1"))
+            saved = await self.client.post(f"{path}/save_notes", headers=headers, json={"notes": "Still writable"})
+            self.assertEqual(saved.status_code, 200)
+        finally:
+            release.set()
+            first_response = await asyncio.wait_for(first, timeout=5)
+        self.assertEqual(first_response.status_code, 202)
+        retry = await self.client.post(f"{path}/upload_doc", headers=headers, files={"file": ("second.txt", b"Second lesson")})
+        self.assertEqual(retry.status_code, 202)
 
     async def test_native_youtube_import_preserves_timestamps_chapters_and_quota_errors(self):
         with self.database.transaction() as db:

@@ -55,6 +55,7 @@ Ship an industry-grade AI tutor with a documented architecture, tested learner w
 - Source search combines local BM25 and same-model vector ranks before reranking. Cloudflare remains the first provider for embeddings and reranking, with Voyage as fallback. The private source cache stores each embedding model independently so a quota switch and worker restart can reuse both sets of vectors.
 - On 12 synthetic questions at both 128 and 2,048 chunks per source, recall@3 was 100% for local hybrid and the pgvector candidate, 75% for BM25, and 66.7% for vectors alone. The hybrid MRR@3 was 0.75, matching BM25. CI checks the synthetic recall improvement.
 - At 2,048 chunks per source, warm p95 was about 0.22 ms for local hybrid and 6.8 ms for exact pgvector plus PostgreSQL full-text search over a local socket on PostgreSQL 18.6 and pgvector 0.8.7. Both SQL rankings were scoped by tenant, source, revision, and model. Keep local hybrid active while staging evaluates real embedding and tutor answer quality, provider spend, and concurrent latency on representative study material.
+- Hosted document embedding submits at most four batches per source at a time and stops further submissions after failure. Sources above the configurable 4,096-chunk threshold retain their full text and use BM25 with the existing short-list reranker. Synthetic tests verify batch order and search of text near the end of an over-limit source.
 
 ## Capacity and overload evidence
 
@@ -87,6 +88,12 @@ Ship an industry-grade AI tutor with a documented architecture, tested learner w
 
 - Schema version 8 removes the legacy plaintext Supadata key column. The web process encrypts a learner's replacement key with authenticated encryption bound to their account. The worker uses the same deployment key to read it when processing a YouTube job. Unreadable keys use the existing key-entry and retry flow. The shared environment key pool remains available.
 - Synthetic checks cover fresh ciphertext on key replacement, rejection of ciphertext from another account, and worker retrieval through existing YouTube retries. The schema upgrade and shared encryption-key configuration are the deployment checkpoint.
+
+## Upload admission evidence
+
+- The web process caps concurrent multipart uploads and rejects incomplete forms, oversized file parts, and mismatched audio or PDF signatures before source staging. Rejection preserves the previous study source. The audio worker checks file signatures again before sending a recording for transcription.
+- Synthetic tests cover malformed and oversized forms, early rejection when upload slots are full, continued note saving, and successful retry after a slot is released.
+- With eight upload slots and a synchronized burst of 64 learners, the local PostgreSQL rehearsal returned 224 retryable admission responses. All 64 uploads eventually entered the durable queue and completed on their first worker attempt. The p95 time to enter the queue was about 7.1 seconds under that burst.
 
 ## Tutor evaluation and usage monitoring evidence
 

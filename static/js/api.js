@@ -91,10 +91,15 @@ async function axiomWaitForIngestion(sid, jobId, onStatus, { signal, timeoutMs =
 }
 
 async function axiomSubmitUpload(sid, endpoint, formData, onStatus) {
-  const response = await axiomFetch(`/api/session/${encodeURIComponent(sid)}/${endpoint}`, {
-    method: 'POST', body: formData, headers: {'Prefer': 'respond-async'}
-  });
-  const data = await response.json();
-  if (response.status === 202 && data.job_id) return axiomWaitForIngestion(sid, data.job_id, onStatus);
-  return data;
+  const path = `/api/session/${encodeURIComponent(sid)}/${endpoint}`;
+  for (let retries = 0; ; retries += 1) {
+    const response = await axiomFetch(path, {method: 'POST', body: formData, headers: {'Prefer': 'respond-async'}});
+    const data = (await response.json().catch(() => null)) ?? {ok: false, error: 'Upload failed.'};
+    if (response.status === 202 && data.job_id) return axiomWaitForIngestion(sid, data.job_id, onStatus);
+    // A busy admission response means the server did not read the file or create a job.
+    if (retries === 2 || response.status !== 503 || data.error_code !== 'upload_busy') return data;
+    const seconds = Number(response.headers.get('Retry-After'));
+    if (!Number.isInteger(seconds) || seconds < 1 || seconds > 10) return data;
+    await new Promise(resolve => setTimeout(resolve, 1000 * seconds + Math.floor(Math.random() * 250)));
+  }
 }

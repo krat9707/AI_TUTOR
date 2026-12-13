@@ -11,14 +11,9 @@ import requests
 
 from .ai import cloudflare
 from .ai.provider_events import fallback, provider_call
+from .media_types import AUDIO_TYPES
 
 log = logging.getLogger(__name__)
-AUDIO_TYPES = {
-    "mp3": "audio/mpeg", "wav": "audio/wav", "m4a": "audio/mp4",
-    "ogg": "audio/ogg", "flac": "audio/flac", "webm": "audio/webm",
-    "mp4": "audio/mp4", "mpeg": "audio/mpeg", "mpga": "audio/mpeg",
-}
-AUDIO_UPLOAD_LIMIT = 25_000_000
 
 
 def read_pdf_text(path):

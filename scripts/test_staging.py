@@ -10,7 +10,6 @@ import subprocess
 import sys
 import time
 import unittest
-import wave
 from contextlib import closing, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -27,6 +26,7 @@ sys.path.insert(0, str(ROOT))
 
 from axiom.database import Database
 from axiom.models import StudySession
+from scripts.media_fixture import wav_fixture
 from scripts.postgres_fixture import temporary_postgres
 
 
@@ -78,9 +78,7 @@ def create_sources(files):
     page[NameObject("/Contents")] = writer._add_object(content)
     writer.write(pdf)
     audio = files / "lesson.wav"
-    with wave.open(str(audio), "wb") as wav:
-        wav.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
-        wav.writeframes(b"\0" * 1600)
+    audio.write_bytes(wav_fixture(frames=800))
     return pdf, audio
 
 

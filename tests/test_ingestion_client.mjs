@@ -15,8 +15,8 @@ function client(responses, clock = Date) {
     fetch: async (url, options) => {
       calls.push({url: String(url), options});
       if (!responses.length) throw new Error('Unexpected fetch');
-      const [status, payload] = responses.shift();
-      return {status, ok: status >= 200 && status < 300, json: async () => payload};
+      const [status, payload, headers] = responses.shift();
+      return {status, ok: status >= 200 && status < 300, headers: new Headers(headers), json: async () => payload};
     },
   });
   vm.runInContext(script, context);
@@ -46,6 +46,29 @@ test('failed jobs preserve their error and recovery code', async () => {
   assert.equal(result.error, 'Transcript quota exhausted.');
   assert.equal(result.error_code, 'QUOTA_EXHAUSTED');
   assert.equal(calls.length, 2);
+});
+
+test('a busy upload retries the same form before polling the one accepted job', async () => {
+  const busy = [503, {ok: false, error_code: 'upload_busy'}, {'Retry-After': '1'}];
+  const {context, calls} = client([busy, [202, {job_id: 'job-fixture'}],
+    [200, {status: 'succeeded', result: {ok: true}}]]);
+  const form = {};
+  const result = await context.axiomSubmitUpload('sid-fixture', 'upload_doc', form);
+  assert.equal(result.ok, true);
+  assert.deepEqual(calls.map(call => call.options.method), ['POST', 'POST', 'GET']);
+  assert.equal(calls[1].options.body, form);
+});
+
+test('the client bounds admission retries and does not retry an uncertain submission', async () => {
+  const busy = [503, {ok: false, error_code: 'upload_busy'}, {'Retry-After': '1'}];
+  const overloaded = client([busy, busy, busy]);
+  const busyResult = await overloaded.context.axiomSubmitUpload('sid-fixture', 'upload_doc', {});
+  assert.equal(busyResult.error_code, 'upload_busy');
+  assert.equal(overloaded.calls.length, 3);
+
+  const uncertain = client([[503, {ok: false, error_code: 'database_busy'}, {'Retry-After': '1'}]]);
+  await uncertain.context.axiomSubmitUpload('sid-fixture', 'upload_doc', {});
+  assert.equal(uncertain.calls.length, 1);
 });
 
 test('cross-origin requests never send credentials or CSRF tokens', () => {

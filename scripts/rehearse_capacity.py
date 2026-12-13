@@ -99,13 +99,14 @@ async def rehearse(app, workers, uploads, options):
     provider = Occupancy()
     release = Event()
     capacity = app.state.tutor_capacity
+    upload_retries = 0
     latencies = {name: [] for name in ("tutor_accepted", "tutor_rejected", "study_read", "notes_save",
                                      "upload_submit", "upload_complete")}
 
     def answer(_handler, question, _context):
         provider.enter()
         try:
-            require(release.wait(10), "Synthetic provider was never released")
+            require(release.wait(30), "Synthetic provider was never released")
             sleep(options.provider_ms / 1000)
             return f"Fixture answer for {question}"
         finally:
@@ -153,11 +154,19 @@ async def rehearse(app, workers, uploads, options):
                     "Ordinary study requests failed while the tutor was saturated")
 
         async def submit(learner):
+            nonlocal upload_retries
             start = perf_counter()
-            response = await http("upload_submit", "POST", f"/api/session/{learner.source}/upload_doc", learner,
-                                  files={"file": ("fixture.txt", b"Synthetic content for the capacity rehearsal.")})
-            require(response.status_code == 202, "An upload could not enter the durable queue")
-            return learner, response.json()["job_id"], start
+            async with asyncio.timeout(25):
+                while True:
+                    response = await http(None, "POST", f"/api/session/{learner.source}/upload_doc", learner,
+                                          files={"file": ("fixture.txt", b"Synthetic content for the capacity rehearsal.")})
+                    if response.status_code == 202:
+                        latencies["upload_submit"].append(perf_counter() - start)
+                        return learner, response.json()["job_id"], start
+                    require(response.status_code == 503 and response.json().get("error_code") == "upload_busy"
+                            and response.headers.get("Retry-After") == "1", "An upload could not enter the durable queue")
+                    upload_retries += 1
+                    await asyncio.sleep(1)
 
         async def await_ingestion(learner, job_id, start):
             async with asyncio.timeout(20):
@@ -235,7 +244,8 @@ async def rehearse(app, workers, uploads, options):
         "seconds_to_drain_and_retry": round(perf_counter() - start, 3),
         "uploads_per_second_while_draining": round(options.learners / drain_elapsed, 1),
         "peak_provider_calls": provider.peak, "tutor_waiters_at_burst": options.waiting,
-        "queued_uploads_at_burst": depth["queued_ready"], "peak_web_connections": web_pool.peak,
+        "queued_uploads_at_burst": depth["queued_ready"], "upload_admission_retries": upload_retries,
+        "peak_web_connections": web_pool.peak,
         "peak_worker_connections": worker_pool.peak, "web_connection_limit": options.db_pool,
         "completed_uploads_by_worker": worker_jobs,
         "latency": {name: distribution(samples) for name, samples in latencies.items()},

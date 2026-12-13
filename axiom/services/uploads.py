@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from werkzeug.utils import secure_filename
 
-from ..media import AUDIO_UPLOAD_LIMIT
+from ..media_types import AUDIO_UPLOAD_LIMIT
 from ..models import StudySession
 from ..storage import SourceSpool, discard_objects
 from ..worker import process_once

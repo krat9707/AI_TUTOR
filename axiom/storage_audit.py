@@ -12,7 +12,7 @@ from pathlib import Path
 from sqlalchemy import and_, select
 
 from .config import open_database, settings
-from .media import AUDIO_TYPES
+from .media_types import AUDIO_TYPES
 from .models import IngestionJob, StudySession
 from .services.jobs import ACTIVE
 from .services.media_sources import study_media_references

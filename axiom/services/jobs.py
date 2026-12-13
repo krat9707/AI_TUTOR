@@ -9,7 +9,7 @@ from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.orm import Session
 
 from ..database import Database
-from ..media import AUDIO_TYPES
+from ..media_types import AUDIO_TYPES
 from ..models import IngestionJob, StudySession, User, utc_now
 from .errors import ServiceError
 
@@ -21,6 +21,7 @@ _ERROR_MESSAGES = {
     "no_readable_text": "This document has no readable text. Check OCR configuration for scanned PDFs.",
     "invalid_text_encoding": "Text documents must be UTF-8 encoded.",
     "invalid_type": "Only PDF and TXT supported.",
+    "invalid_audio_format": "The audio contents do not match the file format. Upload a supported recording.",
     "missing_or_corrupt_input": "The staged file is unavailable. Upload it again.",
     "storage_unavailable": "Source storage is unavailable. Please retry.",
     "processing_failed": "Document processing failed. Please retry.",

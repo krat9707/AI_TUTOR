@@ -39,6 +39,7 @@ from axiom.storage_audit import audit_storage
 from axiom.storage_transfer import copy_referenced, main as transfer_media
 from axiom.worker import process_once
 from http_fixture import CSRFClient
+from scripts.media_fixture import wav_fixture
 from scripts.postgres_fixture import temporary_postgres
 
 
@@ -66,14 +67,6 @@ def pdf_fixture():
     return output.getvalue()
 
 
-def audio_fixture(sample):
-    output = io.BytesIO()
-    with wave.open(output, "wb") as wav:
-        wav.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
-        wav.writeframes(bytes([sample, 0]) * 800)
-    return output.getvalue()
-
-
 def deny_network(*args, **kwargs):
     raise AssertionError("External network connections are disabled during the rehearsal")
 
@@ -93,9 +86,9 @@ class CutoverRehearsal(unittest.TestCase):
         self.session_ids = {}
         self.avatar_bytes = base64.b64decode(PIXEL)
         self.pdf = pdf_fixture()
-        self.audio = audio_fixture(0)
-        self.new_audio = audio_fixture(1)
-        self.replacement_audio = audio_fixture(2)
+        self.audio = wav_fixture(frames=800)
+        self.new_audio = wav_fixture(1, frames=800)
+        self.replacement_audio = wav_fixture(2, frames=800)
         self.note = "Réviser l’équation avant le test."
         self.new_note = "A note saved after switching to PostgreSQL."
         self.recordings = recordings

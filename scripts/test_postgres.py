@@ -37,6 +37,7 @@ from axiom.services import history, jobs
 from axiom.services.auth_sessions import issue
 from axiom.storage import LocalObjectStore, SourceSpool
 from axiom.worker import process_once
+from scripts.media_fixture import wav_fixture
 from scripts.postgres_fixture import temporary_postgres
 
 
@@ -149,7 +150,7 @@ class PostgresTests(unittest.TestCase):
         spool = SourceSpool(LocalObjectStore(uploads))
         expired_id, ready_id = str(uuid4()), str(uuid4())
         lesson = "Synthetic geometry lesson"
-        digest, size = spool.stage(ready_id, BytesIO(b"synthetic audio fixture"), "wav")
+        digest, size = spool.stage(ready_id, BytesIO(wav_fixture()), "wav")
         with database.transaction() as session:
             owner = User(username="fixture", email="fixture@example.test", password="fixture-hash")
             earlier = StudySession(user=owner, topic="Earlier upload", raw_text="Keep this source")
