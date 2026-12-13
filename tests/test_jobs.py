@@ -18,6 +18,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from http_fixture import client_for, make_app
 from axiom.database import Database, database_url
@@ -221,7 +222,8 @@ class IngestionTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         snapshot = json.loads(result.stdout)
         self.assertGreaterEqual(snapshot.pop("oldest_ready_seconds"), 90)
-        self.assertEqual(snapshot, {"queued_ready": 1, "queued_delayed": 1, "running": 2, "expired_leases": 1})
+        self.assertEqual(snapshot, {"queued_ready": 1, "queued_delayed": 1, "running": 2, "expired_leases": 1,
+                                    "active_input_bytes": len(b"Ready source") + 3 * len(b"Separate upload")})
         self.assertFalse(unused_uploads.exists())
         self.assertTrue(self.staged_path(ready).is_file())
         with self.worker.session() as session:
@@ -234,9 +236,51 @@ class IngestionTests(unittest.TestCase):
         old = time.time() - 7200
         for job_id in (cancelled, active):
             os.utime(self.staged_path(job_id), (old, old))
-        self.assertEqual(sweep_terminal_inputs(self.worker, LocalObjectStore(self.uploads)), 1)
+        storage = LocalObjectStore(self.uploads)
+        listed = sorted(storage.listed(".ingestion/"), key=lambda entry: entry[0] != SourceSpool.key(active))
+        with patch.object(storage, "listed", return_value=iter(listed)):
+            self.assertEqual(sweep_terminal_inputs(self.worker, storage, limit=1), 1)
         self.assertFalse(self.staged_path(cancelled).exists())
         self.assertTrue(self.staged_path(active).exists())
+
+    def test_queue_limits_allow_replacement_and_reject_bytes_before_staging(self):
+        app = make_app(self, {**self.config, "AXIOM_INGESTION_MAX_ACCOUNT_JOBS": 1,
+                              "AXIOM_INGESTION_MAX_JOBS": 2, "AXIOM_INGESTION_MAX_BYTES": 10})
+        owner = client_for(self, app, headers={"Prefer": "respond-async"})
+        owner.cookies.update(self.client.cookies)
+        other = client_for(self, app, headers={"Prefer": "respond-async"})
+        self.register(other, "two")
+        other_headers = self.csrf(other, "/dashboard")
+        owner_headers = self.csrf(owner, "/dashboard")
+        another_space = self.create(owner, owner_headers)
+        other_space = self.create(other, other_headers)
+
+        def upload(client, sid, headers, lesson):
+            return client.post(f"/api/session/{sid}/upload_doc", headers=headers, files={"file": ("lesson.txt", lesson)})
+
+        first = upload(owner, self.sid, owner_headers, b"first")
+        self.assertEqual(first.status_code, 202)
+        rejected = upload(owner, another_space, owner_headers, b"second")
+        self.assertEqual((rejected.status_code, rejected.json()["error_code"], rejected.headers["Retry-After"]),
+                         (429, "learner_queue_full", "5"))
+
+        replaced = upload(owner, self.sid, owner_headers, b"longer")
+        self.assertEqual(replaced.status_code, 202)
+        self.assertEqual(self.status(first.json()["job_id"]).json()["status"], "cancelled")
+        with patch.object(app.state.storage, "put_file", side_effect=AssertionError("Rejected input reached storage")):
+            rejected = upload(other, other_space, other_headers, b"too big")
+        self.assertEqual((rejected.status_code, rejected.json()["error_code"]), (503, "ingestion_queue_full"))
+        self.assertEqual(upload(other, other_space, other_headers, b"fits").status_code, 202)
+        snapshot = jobs.queue_status(self.worker)
+        self.assertEqual((snapshot["queued_ready"], snapshot["active_input_bytes"]), (2, 10))
+
+        with self.assertRaises(IntegrityError), self.worker.transaction() as db:
+            study = db.scalar(select(StudySession).where(StudySession.sid == self.sid))
+            db.add(IngestionJob(id=str(uuid4()), session_id=study.id, generation=study.source_generation,
+                                input_name="duplicate.txt", input_size=1, input_digest="a" * 64))
+
+        self.assertTrue(process_once(self.worker, str(self.uploads), replaced.json()["job_id"]))
+        self.assertEqual(upload(owner, another_space, owner_headers, b"second").status_code, 202)
 
     def test_audio_queued_before_validation_is_rejected_by_the_worker(self):
         job = str(uuid4())

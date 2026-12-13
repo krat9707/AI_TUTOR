@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from io import BytesIO
 from pathlib import Path
-from threading import Event
+from threading import Barrier, Event
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
@@ -185,7 +185,7 @@ class PostgresTests(unittest.TestCase):
 
         self.assertFalse(process_once(database, uploads))
         self.assertEqual(jobs.queue_status(database), {"queued_ready": 0, "queued_delayed": 0, "running": 0,
-                                                       "expired_leases": 0, "oldest_ready_seconds": None})
+                                                       "expired_leases": 0, "active_input_bytes": 0, "oldest_ready_seconds": None})
         with database.session() as session:
             expired = session.get(IngestionJob, expired_id)
             self.assertEqual((expired.status, expired.error_code), ("failed", "attempts_exhausted"))
@@ -428,6 +428,59 @@ class PostgresTests(unittest.TestCase):
                     exchange.assert_called_once()
 
         asyncio.run(race())
+
+
+    def test_capacity_is_rechecked_after_concurrent_uploads_on_separate_replicas(self):
+        admin = Database(self.url)
+        self.addCleanup(admin.close)
+        with admin.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+            connection.exec_driver_sql("CREATE DATABASE ingestion_admission_fixture")
+        upload_dir = self.directory / "shared-admission-uploads"
+        config = {"TESTING": True, "SECRET_KEY": "ingestion-admission-fixture", "UPLOAD_FOLDER": str(upload_dir),
+                  "AVATAR_FOLDER": str(self.directory / "admission-avatars"), "AXIOM_INGESTION_MAX_JOBS": 1,
+                  "DATABASE_URL": str(self.url.set(database="ingestion_admission_fixture"))}
+        apps = [create_app(config), create_app(config)]
+        for app in apps:
+            self.addCleanup(app.state.database.close)
+
+        headers = []
+        paths = []
+        with apps[0].state.database.transaction() as db:
+            for i, app in enumerate(apps):
+                learner = User(username=f"learner-{i}", email=f"learner-{i}@example.test", password="fixture")
+                study = StudySession(user=learner, content_type="text")
+                db.add(study)
+                db.flush()
+                state = {}
+                issue(db, state, learner.id)
+                state["csrf_token"] = "fixture"
+                cookie = app.state.cookies.serializer.dumps(state)
+                headers.append({"Cookie": f"session={cookie}", "X-CSRF-Token": "fixture", "Prefer": "respond-async"})
+                paths.append(f"/api/session/{study.sid}/upload_doc")
+
+        barrier = Barrier(2)
+        put = LocalObjectStore.put_file
+
+        def stage_together(storage, key, path):
+            put(storage, key, path)
+            barrier.wait(timeout=5)
+
+        async def post(app, path, request_headers):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
+                return await client.post(path, headers=request_headers, files={"file": ("notes.txt", b"fixture")})
+
+        async def run():
+            return await asyncio.gather(*(post(*arguments) for arguments in zip(apps, paths, headers, strict=True)))
+
+        with patch.object(LocalObjectStore, "put_file", stage_together):
+            accepted, rejected = sorted(asyncio.run(run()), key=lambda response: response.status_code)
+        self.assertEqual(accepted.status_code, 202)
+        self.assertEqual((rejected.status_code, rejected.json()["error_code"], rejected.headers["Retry-After"]),
+                         (503, "ingestion_queue_full", "5"))
+        snapshot = jobs.queue_status(apps[1].state.database)
+        self.assertEqual((snapshot["queued_ready"], snapshot["active_input_bytes"]), (1, len(b"fixture")))
+        self.assertEqual([path.name for path in (upload_dir / ".ingestion").iterdir()],
+                         [f"{accepted.json()['job_id']}.source"])
 
 
 def main():

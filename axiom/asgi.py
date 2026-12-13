@@ -27,6 +27,7 @@ from .rate_limits import RateLimited, RequestRateLimits, client_network
 from .security import HTTPBoundary, SessionCookies, csrf_rejection
 from .services import accounts, auth_sessions, documents, google_login as google, jobs, media_sources, sessions, uploads as source_uploads, youtube
 from .services.errors import ServiceError
+from .services.ingestion_admission import IngestionAdmission
 from .services.provider_credentials import ProviderCredentials
 from .storage import MAX_DOCUMENT_BYTES, StorageUnavailable, make_storage
 from .tutor_capacity import TutorBusy, TutorCapacity
@@ -65,6 +66,7 @@ def create_asgi_app(config=None):
     tutor_capacity = TutorCapacity(config["AXIOM_TUTOR_CONCURRENCY"], config["AXIOM_TUTOR_QUEUE_SIZE"],
                                    config["AXIOM_TUTOR_QUEUE_WAIT_SECONDS"])
     limits = RequestRateLimits(config)
+    admission = IngestionAdmission.from_config(config)
     media_limiter = CapacityLimiter(4)
     upload_concurrency = config["AXIOM_UPLOAD_CONCURRENCY"]
     if upload_concurrency < 1:
@@ -260,7 +262,7 @@ def create_asgi_app(config=None):
         if uploaded is None:
             return source_uploads.UploadResult({"error": "No file provided"}, 400)
         return source_uploads.upload_document(database, db, study, uploaded.filename, uploaded.file, uploads,
-                                              storage=storage, respond_async=respond_async)
+                                              storage=storage, admission=admission, respond_async=respond_async)
 
     @app.post("/api/session/{sid}/upload_doc")
     async def upload_doc(request: Request, sid: str):
@@ -437,7 +439,8 @@ def create_asgi_app(config=None):
                 raise ServiceError("No audio file provided")
             title = form.get("title")
             return source_uploads.upload_audio(database, db, study, uploaded.filename, uploaded.file, uploads,
-                                               title if isinstance(title, str) else "", storage=storage, respond_async=respond_async)
+                                               title if isinstance(title, str) else "", storage=storage, admission=admission,
+                                               respond_async=respond_async)
         return await session_endpoint(request, upload, upload_max=AUDIO_UPLOAD_LIMIT, upload_sid=sid, limiter=media_limiter)
 
     @app.api_route("/api/session/{sid}/audio/{filename}", methods=["GET", "HEAD"])
@@ -465,7 +468,7 @@ def create_asgi_app(config=None):
         def submit(db, user, body):
             study = sessions.get_owned(db, user.id, sid)
             limits.take(db, limits.source, user.id)
-            return source_uploads.submit_youtube(database, db, study, uploads, read_json(body), storage=storage)
+            return source_uploads.submit_youtube(database, db, study, uploads, read_json(body), storage=storage, admission=admission)
         return await session_endpoint(request, submit, body_loader=_json_body)
 
     @app.post("/api/session/{sid}/ingestion/{job_id}/retry")
@@ -473,7 +476,7 @@ def create_asgi_app(config=None):
         def retry(db, user):
             job = jobs.get_owned_job(db, user.id, sid, job_id)
             limits.take(db, limits.source, user.id)
-            return source_uploads.retry_youtube(database, db, job, uploads, storage=storage)
+            return source_uploads.retry_youtube(database, db, job, uploads, storage=storage, admission=admission)
         return await session_endpoint(request, retry)
 
     @app.api_route("/api/session/{sid}/transcript", methods=["GET", "HEAD"])

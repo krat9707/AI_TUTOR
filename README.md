@@ -147,7 +147,7 @@ The command reads the database without contacting provider endpoints. A wait of 
 
 Web and worker processes emit JSON lines to stderr for generation, retrieval, transcription, and OCR. Each measurement includes provider, operation, latency, outcome, and available usage fields. The structured events omit credentials, source text, prompts, replies, and learner identifiers. A call is counted at the application boundary. SDK retries are included in elapsed time, and OCR measures one parse workflow. Fallback decisions are counted separately. Set `AXIOM_PROVIDER_EVENTS=0` to disable these lines.
 
-Run the report on raw web and worker logs or pass `--logs -` for stdin. Add `--queue` to read the ingestion queue from the configured database. `--check` exits with status 1 when any alert fires. By default, provider failures alert when at least 25% of calls fail in both halves of a 15-minute window, with at least five calls in each half. The queue alerts when a ready job has waited five minutes or a running job has an expired lease. Thresholds and sample size are configurable with `--help`.
+Run the report on raw web and worker logs or pass `--logs -` for stdin. Add `--queue` to read the ingestion queue from the configured database. `--check` exits with status 1 when any alert fires. By default, provider failures alert when at least 25% of calls fail in both halves of a 15-minute window, with at least five calls in each half. The queue alerts when a ready job has waited five minutes, a running job has an expired lease, or pending jobs or input bytes reach 90% of their configured capacity. Provider thresholds and the queue age are configurable with `--help`.
 
 ```sh
 poetry run python -m axiom.operations --logs web.log worker.log --queue --check
@@ -218,13 +218,19 @@ poetry run python -m axiom.migrations upgrade
 
 To enable personal keys, set `AXIOM_CREDENTIAL_KEY` to a base64url-encoded secret generated from 32 random bytes. Use the same secret on the web replicas and workers within one environment. Preserve it separately from the database backup to read encrypted keys after a restore. Each environment should have its own encryption key. The SQLite transfer copies accounts and study content. Learners can enter their personal key in the destination environment. Previously stored plaintext keys may still exist in older backups. [Authenticated encryption](https://cryptography.io/en/latest/hazmat/primitives/aead/#cryptography.hazmat.primitives.ciphers.aead.AESGCM)
 
+#### Shared queue capacity and recovery
+
+Schema version 9 enforces one active ingestion job per study space. Across replicas, the queue admits up to 128 pending jobs and 1 GiB of active input bytes by default. Each learner can have up to four jobs in progress. Counts include queued, delayed, and running jobs. Replacing the pending source in a space reuses its slot and accounts for the new file size. Set the same `AXIOM_INGESTION_MAX_JOBS`, `AXIOM_INGESTION_MAX_ACCOUNT_JOBS`, and `AXIOM_INGESTION_MAX_BYTES` values on all web replicas. [PostgreSQL advisory locks](https://www.postgresql.org/docs/current/explicit-locking.html#ADVISORY-LOCKS) · [SQLite partial indexes](https://sqlite.org/partialindex.html)
+
+A learner at their limit receives HTTP 429. A full shared queue returns HTTP 503. Both responses include `Retry-After`. The browser retries shared-capacity refusals for file uploads up to twice. Apply `poetry run python -m axiom.migrations upgrade` before restarting the web and worker processes.
+
 Inspect the queue from a shell with the worker's database configuration.
 
 ```sh
 poetry run python -m axiom.worker --queue-status
 ```
 
-The read-only command reports ready uploads, jobs in retry delay, and running jobs. `expired_leases` is a subset of `running`. `oldest_ready_seconds` measures how long the oldest ready upload has been eligible to run and is `null` when the ready queue is empty. The snapshot uses the database alone and contains aggregate counts and timing.
+The read-only command reports ready uploads, jobs in retry delay, running jobs, expired leases, and the input bytes across active jobs. `expired_leases` is a subset of `running`. `oldest_ready_seconds` measures how long the oldest ready upload has been eligible to run and is `null` when the ready queue is empty. The snapshot uses the database alone and contains aggregate counts and timing.
 
 The standalone worker finishes its current import when it receives `SIGTERM`, then exits and leaves later jobs queued. Set the deployment's stop grace period to accommodate active imports. If the platform force-stops the process before the import finishes, another worker can recover the job after its lease expires, within the job's retry budget. [Docker container stop](https://docs.docker.com/reference/cli/docker/container/stop/)
 

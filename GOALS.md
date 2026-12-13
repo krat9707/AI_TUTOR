@@ -95,6 +95,11 @@ Ship an industry-grade AI tutor with a documented architecture, tested learner w
 - Synthetic tests cover malformed and oversized forms, early rejection when upload slots are full, continued note saving, and successful retry after a slot is released.
 - With eight upload slots and a synchronized burst of 64 learners, the local PostgreSQL rehearsal returned 224 retryable admission responses. All 64 uploads eventually entered the durable queue and completed on their first worker attempt. The p95 time to enter the queue was about 7.1 seconds under that burst.
 
+## Durable ingestion capacity evidence
+
+- Schema version 9 enforces one active job per study space. Shared job, learner, and input-byte limits are checked before shared storage writes and again in the short enqueue transaction. Replacing an active job reuses its slot. PostgreSQL race coverage verifies that two simultaneous replicas competing for the last slot create one job and retain one staged input.
+- Queue reports include active input bytes, and operations checks alert at 90% of shared job or byte capacity. The stale-input sweep batches database reads and keeps scanning past active inputs so they do not consume the removal budget. Tune capacity with the hosted workload.
+
 ## Tutor evaluation and usage monitoring evidence
 
 - The authenticated tutor evaluation passes 12 synthetic PDF, text, audio, and YouTube questions and rejects all seven negative controls. CI checks evidence in the prompt, required answer facts, known contradictions, and abstention on missing information using predetermined replies.

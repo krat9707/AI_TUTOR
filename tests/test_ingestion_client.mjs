@@ -49,7 +49,7 @@ test('failed jobs preserve their error and recovery code', async () => {
 });
 
 test('a busy upload retries the same form before polling the one accepted job', async () => {
-  const busy = [503, {ok: false, error_code: 'upload_busy'}, {'Retry-After': '1'}];
+  const busy = [503, {ok: false, error_code: 'ingestion_queue_full'}, {'Retry-After': '5'}];
   const {context, calls} = client([busy, [202, {job_id: 'job-fixture'}],
     [200, {status: 'succeeded', result: {ok: true}}]]);
   const form = {};

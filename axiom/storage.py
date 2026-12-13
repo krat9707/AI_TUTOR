@@ -8,6 +8,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import batched
 from pathlib import Path
 from stat import S_ISREG
 from tempfile import NamedTemporaryFile
@@ -136,9 +137,9 @@ class SourceSpool:
             raise ValueError("Invalid job identifier")
         return f"{SOURCE_PREFIX}{job_id}.source"
 
-    def stage(self, job_id, stream, extension, *, maximum=MAX_DOCUMENT_BYTES, source_label="Document"):
-        """Store bounded, verified input bytes before creating the durable job."""
-        key = self.key(job_id)
+    @contextmanager
+    def prepare(self, stream, extension, *, maximum=MAX_DOCUMENT_BYTES, source_label="Document"):
+        """Measure and validate an input before it is written to shared storage."""
         digest = hashlib.sha256()
         size = 0
         with NamedTemporaryFile() as file:
@@ -158,8 +159,13 @@ class SourceSpool:
                 if extension in AUDIO_TYPES and not matches_audio_header(extension, header):
                     raise ServiceError("The audio contents do not match the file format.", 415, code="invalid_audio_format")
             file.flush()
-            self.storage.put_file(key, Path(file.name))
-        return digest.hexdigest(), size
+            yield Path(file.name), digest.hexdigest(), size
+
+    def stage(self, job_id, stream, extension, *, maximum=MAX_DOCUMENT_BYTES, source_label="Document"):
+        key = self.key(job_id)
+        with self.prepare(stream, extension, maximum=maximum, source_label=source_label) as (path, digest, size):
+            self.storage.put_file(key, path)
+        return digest, size
 
     @contextmanager
     def verified_file(self, job_id, digest, size):
@@ -230,28 +236,38 @@ def make_storage(uploads, config):
 
 def sweep_terminal_inputs(database, storage, *, minimum_age=3600, limit=200):
     """Remove staged inputs older than the staging-before-commit grace period."""
-    from .models import IngestionJob
+    from sqlalchemy import select
 
+    from .models import IngestionJob
+    from .services.jobs import ACTIVE
+
+    if limit <= 0:
+        return 0
     spool = SourceSpool(storage)
     cutoff = time.time() - minimum_age
-    removed = checked = 0
-    for key, modified in storage.listed(SOURCE_PREFIX):
-        if checked >= limit:
-            break
-        job_id = key.removeprefix(SOURCE_PREFIX).removesuffix(".source")
-        try:
-            if modified.timestamp() > cutoff or spool.key(job_id) != key:
+    removed = attempted = 0
+
+    def aged_jobs():
+        for key, modified in storage.listed(SOURCE_PREFIX):
+            job_id = key.removeprefix(SOURCE_PREFIX).removesuffix(".source")
+            try:
+                if modified.timestamp() <= cutoff and spool.key(job_id) == key:
+                    yield job_id
+            except ValueError:
                 continue
-        except ValueError:
-            continue
-        checked += 1
+
+    for batch in batched(aged_jobs(), 100):
         with database.session() as db:
-            job = db.get(IngestionJob, job_id)
-            terminal = job is None or job.status in {"succeeded", "failed", "cancelled"}
-        if terminal:
+            active = set(db.scalars(select(IngestionJob.id).where(IngestionJob.id.in_(batch), IngestionJob.status.in_(ACTIVE))))
+        for job_id in batch:
+            if job_id in active:
+                continue
+            attempted += 1
             try:
                 spool.discard(job_id)
                 removed += 1
             except (OSError, StorageUnavailable):
-                continue
+                log.warning("Staged input cleanup deferred")
+            if attempted == limit:
+                return removed
     return removed

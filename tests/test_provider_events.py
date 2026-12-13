@@ -10,9 +10,19 @@ from axiom.ai import provider_events, voyage
 from axiom.ai.agents import StudyAgents
 from axiom.ai.reranking import rerank
 from axiom.operations import provider_report, queue_alerts
+from axiom.services.ingestion_admission import IngestionAdmission
 
 
 class ProviderEventTests(unittest.TestCase):
+    def test_queue_alert_uses_job_count_and_bytes(self):
+        snapshot = {"oldest_ready_seconds": None, "expired_leases": 0, "queued_ready": 5,
+                    "queued_delayed": 2, "running": 1, "active_input_bytes": 85}
+        capacity = IngestionAdmission(max_jobs=10, max_account_jobs=4, max_bytes=100)
+        self.assertEqual(queue_alerts(snapshot, 300, capacity), [])
+        for pressure in ({"queued_ready": 6}, {"active_input_bytes": 90}):
+            self.assertEqual([item["code"] for item in queue_alerts({**snapshot, **pressure}, 300, capacity)],
+                             ["ingestion_queue_capacity"])
+
     def test_direct_generation_token_usage_and_timeout(self):
         study = StudyAgents("Fixture lesson", "beginner", "practice", provider="groq", model_name="test-model")
         usage = SimpleNamespace(prompt_tokens=17, completion_tokens=8, total_tokens=25)

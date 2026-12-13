@@ -105,14 +105,16 @@ def queue_status(database: Database) -> dict:
         func.count().filter(running),
         func.count().filter(running, IngestionJob.lease_until <= now),
         func.min(IngestionJob.available_at).filter(ready),
+        func.coalesce(func.sum(IngestionJob.input_size), 0),
     ).where(IngestionJob.status.in_(ACTIVE))
     with database.session() as db:
-        ready_count, delayed_count, running_count, expired_count, oldest_ready = db.execute(query).one()
+        ready_count, delayed_count, running_count, expired_count, oldest_ready, active_bytes = db.execute(query).one()
     return {
         "queued_ready": ready_count,
         "queued_delayed": delayed_count,
         "running": running_count,
         "expired_leases": expired_count,
+        "active_input_bytes": active_bytes,
         "oldest_ready_seconds": int((now - oldest_ready).total_seconds()) if oldest_ready is not None else None,
     }
 

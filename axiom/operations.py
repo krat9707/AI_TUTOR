@@ -10,6 +10,7 @@ from time import time
 
 from .ai.provider_events import OUTCOMES, TOKEN_FIELDS
 from .config import open_database, settings
+from .services.ingestion_admission import IngestionAdmission
 from .services.jobs import queue_status
 
 _PROVIDERS = ("cloudflare", "voyage", "groq", "openrouter", "openai", "supadata", "llamaparse", "paddleocr",
@@ -76,12 +77,17 @@ def provider_report(lines, *, now, window_seconds, min_calls, failure_fraction):
     }
 
 
-def queue_alerts(snapshot, max_queue_age):
+def queue_alerts(snapshot, max_queue_age, capacity=None):
     alerts = []
     if (snapshot["oldest_ready_seconds"] or 0) >= max_queue_age:
         alerts.append({"code": "ingestion_queue_age", "oldest_ready_seconds": snapshot["oldest_ready_seconds"]})
     if snapshot["expired_leases"]:
         alerts.append({"code": "expired_ingestion_leases", "count": snapshot["expired_leases"]})
+    if capacity:
+        jobs = snapshot["queued_ready"] + snapshot["queued_delayed"] + snapshot["running"]
+        active_bytes = snapshot["active_input_bytes"]
+        if jobs * 10 >= capacity.max_jobs * 9 or active_bytes * 10 >= capacity.max_bytes * 9:
+            alerts.append({"code": "ingestion_queue_capacity", "active_jobs": jobs, "active_input_bytes": active_bytes})
     return alerts
 
 
@@ -107,9 +113,13 @@ def main():
                                  window_seconds=args.window_seconds, min_calls=args.min_calls,
                                  failure_fraction=args.failure_fraction) if args.logs else {"alerts": []}
         if args.queue:
-            database = resources.enter_context(closing(open_database(settings(), prepare_uploads=False)))
-            report["ingestion_queue"] = queue_status(database)
-            report["alerts"].extend(queue_alerts(report["ingestion_queue"], args.max_queue_age))
+            config = settings()
+            database = resources.enter_context(closing(open_database(config, prepare_uploads=False)))
+            capacity = IngestionAdmission.from_config(config)
+            snapshot = queue_status(database)
+            report["ingestion_queue"] = {**snapshot, "max_active_jobs": capacity.max_jobs,
+                                         "max_active_input_bytes": capacity.max_bytes}
+            report["alerts"].extend(queue_alerts(snapshot, args.max_queue_age, capacity))
     print(json.dumps(report, indent=2))
     return int(args.check and bool(report["alerts"]))
 
