@@ -10,7 +10,8 @@ from typing import List, Optional
 import numpy as np
 
 from .embedding_cache import cache_path, delete_cache, load_cache, model_cache_key, save_cache
-from .embeddings import DIMENSIONS, embed_chunks, embed_query, embedding_models
+from .embeddings import CLOUDFLARE_MODEL, DIMENSIONS, embed_chunks, embed_query, embedding_models
+from .provider_events import fallback as provider_fallback
 from .reranking import rerank
 
 
@@ -213,7 +214,11 @@ class RAGHelper:
             if vector is not None:
                 vectors = self._index_for_model(model, key)
                 if vectors is not None:
+                    if model != CLOUDFLARE_MODEL and CLOUDFLARE_MODEL in embedding_models(include_rate_limited=True):
+                        provider_fallback("embedding", "voyage")
                     return vectors @ vector
+        if embedding_models(include_rate_limited=True):
+            provider_fallback("embedding", "bm25")
         return None
 
     def query(self, question: str, k: int = 8) -> List[str]:

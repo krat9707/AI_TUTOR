@@ -13,6 +13,7 @@ from dotenv import load_dotenv
 from sqlalchemy.exc import SQLAlchemyError
 
 from .ai.cooldowns import use_provider_cooldowns
+from .ai.provider_events import enable_provider_events
 from .ai.provider_status import provider_status
 from .database import Database, database_url
 from .migrations import assert_current
@@ -159,6 +160,8 @@ def main():
         if args.provider_status:
             print(json.dumps(provider_status(database)))
             return
+        if os.getenv("AXIOM_PROVIDER_EVENTS", "1") == "1":
+            enable_provider_events()
         Path(uploads).mkdir(parents=True, exist_ok=True)
         storage = make_storage(uploads, storage_options())
         if args.once:

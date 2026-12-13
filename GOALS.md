@@ -70,6 +70,12 @@ Ship an industry-grade AI tutor with a documented architecture, tested learner w
 - Cloudflare's account quota and Voyage's per-credential, endpoint, and model cooldowns are shared across application and worker processes through schema version 6. Cloudflare stays first for retrieval and resumes after the UTC reset. Voyage honors `Retry-After`, and BM25 remains available when both embedding providers are cooling down.
 - Synthetic tests covered a web observation reaching an independent ingestion worker, Cloudflare chat quota reports, transient Cloudflare capacity, and overlapping PostgreSQL cooldown writes. `python -m axiom.worker --provider-status` reads shared cooldowns without provider calls or credentials in its output. Live provider response behavior and spend remain staging checks.
 
+## Tutor evaluation and usage monitoring evidence
+
+- The authenticated tutor evaluation passes 12 synthetic PDF, text, audio, and YouTube questions and rejects all seven negative controls. CI checks evidence in the prompt, required answer facts, known contradictions, and abstention on missing information using predetermined replies.
+- Web and worker logs expose provider call outcomes, latency, reported tokens, and fallback decisions without learner content. `python -m axiom.operations` aggregates activity and checks sustained provider failures, ingestion queue age, and expired job leases. Synthetic tests cover redaction, a cooldown skip, a reranker fallback, token totals, and alert thresholds.
+- Staging still needs human review of live model answers on representative sources, billed-usage reconciliation, and a destination and schedule for operational alerts.
+
 ## Working agreement
 
 - Work through coherent checkpoints on `axiom-release-readiness`. Group related changes and verify the outcome before committing. The owner authorizes local commits without a separate approval request.

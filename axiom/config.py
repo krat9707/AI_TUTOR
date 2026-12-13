@@ -29,6 +29,7 @@ def settings(overrides=None):
         "DB_MAX_OVERFLOW": int(os.getenv("DB_MAX_OVERFLOW", "2")),
         "DB_POOL_TIMEOUT": int(os.getenv("DB_POOL_TIMEOUT", "15")),
         "AXIOM_TUTOR_CONCURRENCY": int(os.getenv("AXIOM_TUTOR_CONCURRENCY", "8")),
+        "AXIOM_PROVIDER_EVENTS": os.getenv("AXIOM_PROVIDER_EVENTS", "1") == "1",
         "AXIOM_TUTOR_QUEUE_SIZE": int(os.getenv("AXIOM_TUTOR_QUEUE_SIZE", "16")),
         "AXIOM_TUTOR_QUEUE_WAIT_SECONDS": float(os.getenv("AXIOM_TUTOR_QUEUE_WAIT_SECONDS", "5")),
         "AXIOM_LOGIN_NETWORK_BURST": int(os.getenv("AXIOM_LOGIN_NETWORK_BURST", "120")),
@@ -53,7 +54,7 @@ def settings(overrides=None):
     return config
 
 
-def open_database(config):
+def open_database(config, *, prepare_uploads=True):
     url = database_url(config["DATABASE_URL"], ROOT / "instance" / "axiom.db")
     if config["AXIOM_ENV"] == "production" and not config["TESTING"]:
         if url.get_backend_name() != "postgresql" or url.query.get("sslmode") != "verify-full":
@@ -65,7 +66,8 @@ def open_database(config):
             upgrade_database(database.engine)
         else:
             assert_current(database.engine)
-        Path(config["UPLOAD_FOLDER"]).mkdir(parents=True, exist_ok=True)
+        if prepare_uploads:
+            Path(config["UPLOAD_FOLDER"]).mkdir(parents=True, exist_ok=True)
     except BaseException:
         database.close()
         raise

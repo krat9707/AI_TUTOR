@@ -10,6 +10,7 @@ from threading import Lock
 import requests
 
 from . import cooldowns
+from .provider_events import provider_call
 
 log = logging.getLogger(__name__)
 EMBED_URL = "https://api.voyageai.com/v1/embeddings"
@@ -55,17 +56,22 @@ def post(url: str, api_key: str, payload: dict, *, timeout: int) -> dict | None:
     if is_rate_limited(key):
         return None
 
-    response = requests.post(url, headers={"Authorization": f"Bearer {api_key}"},
-                             json=payload, timeout=timeout)
-    if response.status_code == 429:
-        delay = _retry_after(response.headers.get("Retry-After", ""))
-        with _rate_limit_lock:
-            now = time.monotonic()
-            previous_until = _rate_limited_until.get(key, 0)
-            _rate_limited_until[key] = max(previous_until, now + delay)
-            if previous_until <= now:
-                log.warning("Voyage rate-limited %s (429). Using fallback for at least %.0f seconds.", model, delay)
-        cooldowns.record(key, wait_ms=int(delay * 1000))
-        return None
-    response.raise_for_status()
-    return response.json()
+    operation = "reranking" if url == RERANK_URL else "embedding"
+    with provider_call("voyage", operation, model=model) as measurement:
+        response = requests.post(url, headers={"Authorization": f"Bearer {api_key}"}, json=payload, timeout=timeout)
+        measurement.response(response)
+        if response.status_code != 429:
+            response.raise_for_status()
+            data = response.json()
+            if isinstance(data, dict):
+                measurement.usage(data.get("usage"))
+            return data
+    delay = _retry_after(response.headers.get("Retry-After", ""))
+    with _rate_limit_lock:
+        now = time.monotonic()
+        previous_until = _rate_limited_until.get(key, 0)
+        _rate_limited_until[key] = max(previous_until, now + delay)
+        if previous_until <= now:
+            log.warning("Voyage rate-limited %s (429). Using fallback for at least %.0f seconds.", model, delay)
+    cooldowns.record(key, wait_ms=int(delay * 1000))
+    return None

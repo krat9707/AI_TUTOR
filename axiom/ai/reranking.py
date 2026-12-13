@@ -6,6 +6,7 @@ import os
 import requests
 
 from . import cloudflare, voyage
+from .provider_events import fallback
 
 log = logging.getLogger(__name__)
 
@@ -27,7 +28,8 @@ def rerank(query: str, candidates: list[str], k: int) -> list[str] | None:
     if len(candidates) < 2:
         return None
     count = min(k, len(candidates))
-    if cloudflare.api_token() and not cloudflare.daily_limit_reached():
+    cloudflare_configured = bool(cloudflare.api_token())
+    if cloudflare_configured and not cloudflare.daily_limit_reached():
         try:
             result = cloudflare.run("@cf/baai/bge-reranker-base", {
                 "query": query, "contexts": [{"text": text} for text in candidates], "top_k": count,
@@ -38,14 +40,20 @@ def rerank(query: str, candidates: list[str], k: int) -> list[str] | None:
         except (requests.RequestException, KeyError, TypeError, ValueError) as exc:
             log.warning("Workers AI reranking failed: %s", exc)
 
-    if key := voyage.get_api_key():
+    key = voyage.get_api_key()
+    if key:
         try:
             result = voyage.post(voyage.RERANK_URL, key, {
                 "model": voyage_rerank_model(), "query": query, "documents": candidates,
                 "top_k": count, "return_documents": False, "truncation": True,
             }, timeout=8)
             if result is not None:
-                return _select(candidates, [row["index"] for row in result["data"]], count)
+                selected = _select(candidates, [row["index"] for row in result["data"]], count)
+                if cloudflare_configured:
+                    fallback("reranking", "voyage")
+                return selected
         except (requests.RequestException, KeyError, TypeError, ValueError) as exc:
             log.warning("Voyage reranking failed: %s", exc)
+    if cloudflare_configured or key:
+        fallback("reranking", "local_ranking")
     return None

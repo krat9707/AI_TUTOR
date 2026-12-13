@@ -7,6 +7,7 @@ from urllib.parse import quote
 import requests
 
 from . import cooldowns
+from .provider_events import provider_call
 
 _exhausted_days: dict[str, date] = {}
 
@@ -58,16 +59,22 @@ def observe_quota(response):
 
 def post(path: str, payload: dict, *, timeout: int = 20):
     check_daily_quota()
-    response = requests.post(
-        f"{base_url()}/{path}", json=payload, timeout=timeout,
-        headers={"Authorization": f"Bearer {api_token()}"},
-    )
-    observe_quota(response)
-    response.raise_for_status()
-    data = response.json()
-    if data.get("success") is False:
-        raise ValueError("Workers AI reported an inference failure")
-    return data
+    model = payload.get("model") if path == "v1/embeddings" else path.removeprefix("run/")
+    operation = {"v1/embeddings": "embedding", "run/@cf/baai/bge-reranker-base": "reranking",
+                 "run/@cf/openai/whisper-large-v3-turbo": "transcription"}.get(path, "inference")
+    with provider_call("cloudflare", operation, model=model) as measurement:
+        response = requests.post(
+            f"{base_url()}/{path}", json=payload, timeout=timeout,
+            headers={"Authorization": f"Bearer {api_token()}"},
+        )
+        measurement.response(response)
+        observe_quota(response)
+        response.raise_for_status()
+        data = response.json()
+        if data.get("success") is False:
+            raise ValueError("Workers AI reported an inference failure")
+        measurement.usage(data.get("usage"))
+        return data
 
 
 def run(model: str, payload: dict, *, timeout: int = 20):

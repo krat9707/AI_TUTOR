@@ -49,6 +49,9 @@ jobs:
       - name: Check synthetic retrieval recall
         run: poetry run python scripts/evaluate_retrieval.py --check
 
+      - name: Check tutor answers against synthetic sources
+        run: poetry run python scripts/evaluate_answers.py --check
+
       - name: Run JavaScript ingestion tests
         run: node --test tests/test_ingestion_client.mjs
 

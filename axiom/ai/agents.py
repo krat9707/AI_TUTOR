@@ -8,6 +8,7 @@ from typing import Any, List
 import yaml
 
 from . import cloudflare
+from .provider_events import provider_call
 from .providers import DEFAULT_MODEL_NAME, get_api_key, get_base_url
 
 
@@ -99,19 +100,21 @@ class StudyAgents:
             cloudflare.check_daily_quota()
         client   = OpenAI(api_key=api_key, base_url=base_url)
         try:
-            resp = client.chat.completions.create(
-                model=self.model_name,
-                temperature=temperature,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user",   "content": user_prompt},
-                ],
-            )
+            with provider_call(self.provider, "generation", model=self.model_name) as measurement:
+                resp = client.chat.completions.create(
+                    model=self.model_name,
+                    temperature=temperature,
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user",   "content": user_prompt},
+                    ],
+                )
+                measurement.usage(getattr(resp, "usage", None))
+                return resp.choices[0].message.content or ""
         except RateLimitError as error:
             if self.provider == "cloudflare":
                 cloudflare.observe_quota(error.response)
             raise
-        return resp.choices[0].message.content or ""
 
     def _make_agent(self, system_prompt: str, temperature: float = 0.7, use_search: bool = False) -> tuple[Any, str]:
         model = self._get_model(temperature)

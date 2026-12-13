@@ -10,6 +10,8 @@ from urllib.parse import quote
 
 import httpx
 
+from .ai.provider_events import fallback, provider_call
+
 log = logging.getLogger(__name__)
 _LLAMA_PARSE_URL = "https://api.cloud.llamaindex.ai/api/v2/parse"
 _PADDLE_JOBS_URL = "https://paddleocr.aistudio-app.com/api/v2/ocr/jobs"
@@ -137,22 +139,26 @@ def _llama_pages(path: str, api_key: str) -> list[dict]:
 def ocr_pdf(path: str) -> dict | None:
     engines = []
     if token := os.getenv("PADDLEOCR_ACCESS_TOKEN", "").strip():
-        engines.append(("Baidu AI Studio PaddleOCR", lambda pdf: _paddle_pages(pdf, token)))
+        engines.append(("paddleocr", lambda pdf: _paddle_pages(pdf, token)))
     if api_key := os.getenv("LLAMA_CLOUD_API_KEY", "").strip():
-        engines.append(("LlamaParse", lambda pdf: _llama_pages(pdf, api_key)))
+        engines.append(("llamaparse", lambda pdf: _llama_pages(pdf, api_key)))
 
     figures_only = []
-    for name, parse in engines:
+    for index, (name, parse) in enumerate(engines):
         try:
-            pages = parse(path)
-            for page in pages:
-                text = _IMAGE_MARKUP.sub("", page.get("markdown") or "")
-                if not any(character.isalnum() for character in text):
-                    page["markdown"] = ""
-            if any((page.get("markdown") or "").strip() for page in pages):
-                return {"pages": pages}
+            with provider_call(name, "ocr") as measurement:
+                pages = parse(path)
+                for page in pages:
+                    text = _IMAGE_MARKUP.sub("", page.get("markdown") or "")
+                    if not any(character.isalnum() for character in text):
+                        page["markdown"] = ""
+                if any((page.get("markdown") or "").strip() for page in pages):
+                    if index:
+                        fallback("ocr", name)
+                    return {"pages": pages}
+                measurement.outcome = "error"
             if not figures_only and any(page.get("images") for page in pages):
                 figures_only = pages
         except (OSError, httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
-            log.warning("%s failed: %s", name, exc)
+            log.warning("%s OCR failed (%s)", name, type(exc).__name__)
     return {"pages": figures_only} if figures_only else None

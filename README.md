@@ -113,6 +113,20 @@ poetry run python scripts/evaluate_retrieval.py --check
 
 Add `--pgvector` for a comparison against PostgreSQL full-text search and exact vector search in a disposable cluster. Install `poetry install -E postgres`, place `initdb` and `pg_ctl` on `PATH`, and make pgvector available to that PostgreSQL installation. With PostgreSQL 18 or later, `--extension-dir` can point to a separate directory containing the `extension/` subdirectory. `--chunks-per-source` controls corpus size. Axiom uses local hybrid ranking in the application. [pgvector hybrid search](https://github.com/pgvector/pgvector#hybrid-search) · [PostgreSQL extension search paths](https://www.postgresql.org/docs/18/extend-pgxs.html)
 
+### Tutor answer evaluation
+
+CI asks 12 questions through the authenticated tutor endpoint against synthetic PDF, text, audio, and YouTube sources. It checks for required excerpts in the prompt, expected facts in the answer, and acknowledgment when the source lacks the answer. Negative controls check that the rubric rejects known wrong or unsupported replies. The default run uses a disposable database, local retrieval, and predetermined replies with network access blocked.
+
+```sh
+poetry run python scripts/evaluate_answers.py --check
+```
+
+For a live quality sample, opt in with a configured model ID. The same synthetic corpus goes to configured providers and uses their quota. `--show-answers` includes replies for human review. The automated checks cover the facts and contradictions defined in the fixture. Review live replies for accuracy and unsupported claims beyond the rubric.
+
+```sh
+poetry run python scripts/evaluate_answers.py --live-model groq_qwen --show-answers > answers.json 2> provider-events.log
+```
+
 ### Provider cooldowns
 
 The web app and ingestion worker share observed provider cooldowns through the database. Cloudflare error `3036` pauses Workers AI for the configured account until midnight UTC. A temporary capacity error leaves the next Cloudflare request eligible. Voyage cooldowns are separate for each credential, endpoint, and model. A Voyage `429` uses `Retry-After` in seconds or HTTP-date format, defaults to 60 seconds for a missing or invalid value, and caps the recorded wait at seven days. [Cloudflare Workers AI errors](https://developers.cloudflare.com/workers-ai/platform/errors/) · [Cloudflare reset time](https://developers.cloudflare.com/workers-ai/platform/pricing/) · [Voyage rate limits](https://docs.voyageai.com/docs/rate-limits) · [HTTP Retry-After](https://www.rfc-editor.org/rfc/rfc9110.html#name-retry-after)
@@ -123,7 +137,19 @@ Inspect the shared cooldowns for the configured account and models from a shell 
 poetry run python -m axiom.worker --provider-status
 ```
 
-The command reads the database without contacting provider endpoints. A wait of `0` means there is no active recorded cooldown for that configured scope, and `null` means it is unconfigured. Health and spend still come from the providers' dashboards. Expired cooldowns use the same cleanup as the request budgets in schema version 6.
+The command reads the database without contacting provider endpoints. A wait of `0` means there is no active recorded cooldown for that configured scope, and `null` means it is unconfigured. Expired cooldowns use the same cleanup as the request budgets in schema version 6.
+
+### Provider usage and operations checks
+
+Web and worker processes emit JSON lines to stderr for generation, retrieval, transcription, and OCR. Each measurement includes provider, operation, latency, outcome, and available usage fields. The structured events omit credentials, source text, prompts, replies, and learner identifiers. A call is counted at the application boundary. SDK retries are included in elapsed time, and OCR measures one parse workflow. Fallback decisions are counted separately. Set `AXIOM_PROVIDER_EVENTS=0` to disable these lines.
+
+Run the report on raw web and worker logs or pass `--logs -` for stdin. Add `--queue` to read the ingestion queue from the configured database. `--check` exits with status 1 when any alert fires. By default, provider failures alert when at least 25% of calls fail in both halves of a 15-minute window, with at least five calls in each half. The queue alerts when a ready job has waited five minutes or a running job has an expired lease. Thresholds and sample size are configurable with `--help`.
+
+```sh
+poetry run python -m axiom.operations --logs web.log worker.log --queue --check
+```
+
+The report totals provider-reported tokens and counts how many calls supplied each usage field. Check provider dashboards for billed spend and reconcile those figures with staging traffic. Pricing units and usage fields vary by provider and operation. [Workers AI pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/) · [Voyage reranker usage](https://docs.voyageai.com/reference/reranker-api)
 
 ### HTTP security configuration
 

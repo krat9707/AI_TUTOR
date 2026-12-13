@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 import requests
 
 from ..ai.retrieval import RAGHelper
+from ..ai.provider_events import provider_call
 from ..models import StudySession, User
 from ..source_state import invalidate_source_artifacts
 from . import jobs
@@ -36,7 +37,9 @@ def _try_supadata_key(api_key, video_id):
     headers = {"x-api-key": api_key}
     params = {"url": f"https://www.youtube.com/watch?v={video_id}", "mode": "native"}
     try:
-        response = requests.get(TRANSCRIPT_URL, params=params, headers=headers, timeout=20, allow_redirects=False)
+        with provider_call("supadata", "transcript") as measurement:
+            response = requests.get(TRANSCRIPT_URL, params=params, headers=headers, timeout=20, allow_redirects=False)
+            measurement.response(response)
         if response.status_code == 429:
             return None
         if response.status_code == 401:
@@ -64,8 +67,10 @@ def _wait_for_transcript(job_id, headers):
     while (remaining := deadline - time.monotonic()) > 1:
         time.sleep(1)
         try:
-            response = requests.get(f"{TRANSCRIPT_URL}/{job_id}", headers=headers,
-                                    timeout=min(10, remaining - 1), allow_redirects=False)
+            with provider_call("supadata", "transcript_poll") as measurement:
+                response = requests.get(f"{TRANSCRIPT_URL}/{job_id}", headers=headers,
+                                        timeout=min(10, remaining - 1), allow_redirects=False)
+                measurement.response(response)
         except requests.exceptions.RequestException:
             continue
         if response.status_code == 429 or response.status_code >= 500:

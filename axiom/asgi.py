@@ -17,6 +17,7 @@ from starlette.staticfiles import StaticFiles
 
 from .config import ROOT, open_database, settings
 from .ai.cooldowns import use_provider_cooldowns
+from .ai.provider_events import enable_provider_events
 from .ai.providers import available_models, get_doc_models
 from .health import database_ready
 from .media_response import media_response
@@ -79,6 +80,8 @@ def _uploaded_file(form, field):
 
 def create_asgi_app(config=None):
     config = settings(config)
+    if config["AXIOM_PROVIDER_EVENTS"] and not config["TESTING"]:
+        enable_provider_events()
     production = config["AXIOM_ENV"] == "production"
     max_body_size = config["MAX_CONTENT_LENGTH"]
     uploads = config["UPLOAD_FOLDER"]

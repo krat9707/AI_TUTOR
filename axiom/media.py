@@ -10,6 +10,7 @@ import httpx
 import requests
 
 from .ai import cloudflare
+from .ai.provider_events import fallback, provider_call
 
 log = logging.getLogger(__name__)
 AUDIO_TYPES = {
@@ -84,7 +85,10 @@ def transcribe_audio(audio_bytes: bytes, filename: str) -> str | None:
             }, timeout=120)
             text = result["text"]
             if isinstance(text, str):
-                return text.strip() or None
+                text = text.strip()
+                if text:
+                    fallback("transcription", "cloudflare")
+                    return text
         except (requests.RequestException, KeyError, TypeError, ValueError) as exc:
             log.warning("Workers AI transcription failed: %s", exc)
     return None
@@ -100,18 +104,23 @@ def _transcribe_groq(audio_bytes: bytes, filename: str) -> str | None:
 
     print(f"[AUDIO] Sending {len(audio_bytes)//1024} KB to Groq Whisper (mime={mime})…", flush=True)
     try:
-        r = httpx.post(
-            "https://api.groq.com/openai/v1/audio/transcriptions",
-            headers={"Authorization": f"Bearer {api_key}"},
-            files={"file": (filename, audio_bytes, mime)},
-            data={"model": "whisper-large-v3-turbo", "response_format": "json"},
-            timeout=300,
-        )
-        r.raise_for_status()
-        data = r.json()
-        text = data.get("text", "").strip()
-        print(f"[AUDIO] Transcription done: {len(text)} chars", flush=True)
-        return text or None
+        with provider_call("groq", "transcription", model="whisper-large-v3-turbo") as measurement:
+            r = httpx.post(
+                "https://api.groq.com/openai/v1/audio/transcriptions",
+                headers={"Authorization": f"Bearer {api_key}"},
+                files={"file": (filename, audio_bytes, mime)},
+                data={"model": "whisper-large-v3-turbo", "response_format": "json"},
+                timeout=300,
+            )
+            measurement.response(r)
+            r.raise_for_status()
+            data = r.json()
+            measurement.usage(data.get("usage"))
+            text = data.get("text", "").strip()
+            if not text:
+                measurement.outcome = "error"
+            print(f"[AUDIO] Transcription done: {len(text)} chars", flush=True)
+            return text or None
     except Exception as e:
         print(f"[AUDIO] Groq Whisper transcription failed: {e}", flush=True)
         return None

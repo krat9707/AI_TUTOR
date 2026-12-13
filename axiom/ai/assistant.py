@@ -8,6 +8,7 @@ import json
 import re
 from typing import Optional, TYPE_CHECKING
 
+from .provider_events import provider_call
 from .providers import DEFAULT_MODEL_NAME
 
 if TYPE_CHECKING:
@@ -61,7 +62,9 @@ class StudyAssistantHandler:
             agent, system_prompt = agent_request
             if system_prompt and self.provider != "openai":
                 return self.agents._direct_chat(system_prompt, prompt).strip()
-            resp = agent.run(prompt, stream=False)
+            with provider_call(self.provider, "generation", model=self.agents.model_name) as measurement:
+                resp = agent.run(prompt, stream=False)
+                measurement.usage(getattr(resp, "metrics", None))
             if hasattr(resp, "content"):
                 c = resp.content
                 if isinstance(c, str):
