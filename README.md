@@ -26,7 +26,7 @@ Say you’re studying for a database exam. Upload your PDF lecture notes, select
 Axiom uses **Python, FastAPI, and SQLAlchemy** for the backend. FastAPI renders **Jinja** templates and serves static assets. **JavaScript** handles browser interactions, and **PDF.js** displays documents.
 
 1. **Prepare the material.** Axiom extracts text from PDFs, uses OCR for scanned pages when configured, transcribes audio, and fetches YouTube transcripts. [File uploads](axiom/services/uploads.py) · [YouTube transcripts](axiom/services/youtube.py)
-2. **Find relevant passages.** When a student asks about a source, Axiom retrieves relevant excerpts and sends them to the selected model with the question. This is retrieval-augmented generation (RAG). Search uses Cloudflare or Voyage embeddings when available and falls back to BM25 keyword search. [Retrieval](axiom/ai/retrieval.py) · [Tutor prompts](axiom/ai/prompts.yaml)
+2. **Find relevant passages.** When a student asks about a source, Axiom retrieves relevant excerpts and sends them to the selected model with the question. This is retrieval-augmented generation (RAG). Search combines embedding similarity with BM25 keyword ranking, then reranks the shortlist when a provider is available. Cloudflare BGE-M3 and BGE Reranker Base are first, Voyage is the fallback, and BM25 still works during an embedding outage. [Retrieval](axiom/ai/retrieval.py) · [Tutor prompts](axiom/ai/prompts.yaml)
 3. **Save progress.** SQLAlchemy stores accounts, sessions, notes, and interactions in SQLite by default. PostgreSQL is supported and required for production configuration. Study media uses local disk or private S3-compatible storage. [Data models](axiom/models.py) · [Session restoration](axiom/services/tutoring.py)
 
 ## Run locally
@@ -102,6 +102,16 @@ Run the same browser suite against a disposable PostgreSQL cluster and an S3 emu
 poetry install -E postgres -E s3 --with storage-test
 AXIOM_BROWSER_POSTGRES=1 AXIOM_BROWSER_S3=1 npm --prefix tests/browser test
 ```
+
+### Retrieval evaluation
+
+CI runs an offline retrieval check over synthetic PDF, text, audio, and YouTube excerpts. The fixture covers exact identifiers, paraphrases, and questions that need multiple passages. It reports the share of labeled evidence in the top three results (recall@3), the average reciprocal rank of the first relevant result (MRR@3), and warm ranking latency. It uses predetermined embeddings and makes zero provider calls. Model-specific cache tests simulate a Cloudflare quota switch, a process restart, and recovery back to Cloudflare.
+
+```sh
+poetry run python scripts/evaluate_retrieval.py --check
+```
+
+Add `--pgvector` for a comparison against PostgreSQL full-text search and exact vector search in a disposable cluster. Install `poetry install -E postgres`, place `initdb` and `pg_ctl` on `PATH`, and make pgvector available to that PostgreSQL installation. With PostgreSQL 18 or later, `--extension-dir` can point to a separate directory containing the `extension/` subdirectory. `--chunks-per-source` controls corpus size. Axiom uses local hybrid ranking in the application. [pgvector hybrid search](https://github.com/pgvector/pgvector#hybrid-search) · [PostgreSQL extension search paths](https://www.postgresql.org/docs/18/extend-pgxs.html)
 
 ### HTTP security configuration
 

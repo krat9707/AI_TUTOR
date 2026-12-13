@@ -46,6 +46,9 @@ jobs:
       - name: Run offline Python tests
         run: poetry run python scripts/test_offline.py
 
+      - name: Check synthetic retrieval recall
+        run: poetry run python scripts/evaluate_retrieval.py --check
+
       - name: Run JavaScript ingestion tests
         run: node --test tests/test_ingestion_client.mjs
 

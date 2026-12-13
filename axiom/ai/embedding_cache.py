@@ -1,5 +1,6 @@
 """Content-addressed NumPy embedding files and their on-disk LRU index."""
 
+import hashlib
 import json
 import os
 import re
@@ -23,10 +24,16 @@ class CachedIndex:
 
 
 def cache_path(cache_dir: str, text_hash: str) -> str:
-    """Cache file named by content hash — same content hits always, any session."""
+    """Return the path for a validated cache key."""
     if not isinstance(text_hash, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", text_hash):
         raise ValueError("Invalid embedding cache key")
     return os.path.join(cache_dir, f"embed_{text_hash}.npz")
+
+
+def model_cache_key(source_key: str, model: str, chunks: list[str]) -> str:
+    """Bind vectors to the private source key, exact chunk sequence, and model."""
+    identity = json.dumps([source_key, model, chunks], ensure_ascii=False)
+    return hashlib.sha256(identity.encode()).hexdigest()
 
 
 def _index_path(cache_dir: str) -> str:
@@ -154,30 +161,32 @@ def _evict_lru(cache_dir: str, needed_bytes: int,
 
 # ── Core cache I/O ────────────────────────────────────────────────────────────
 
-def save_cache(path: str, chunks: list[str], embeddings: np.ndarray,
-               text_hash: str, cache_dir: str, *, model: str, raw_text: str) -> None:
+def save_cache(path: str, chunks: list[str], embeddings: np.ndarray | None,
+               text_hash: str, cache_dir: str, *, model: str = "", raw_text: str = "") -> bool:
     """
-    Save embeddings to disk with LRU eviction if needed.
+    Save source text or a model-specific embedding file with LRU eviction.
     """
     temporary_path = None
     try:
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
 
-        # Estimate size: float32 = 4 bytes
-        estimated = embeddings.nbytes + sum(len(c.encode()) for c in chunks) + len(raw_text.encode()) + 4096
+        vector_bytes = embeddings.nbytes if embeddings is not None else 0
+        estimated = vector_bytes + sum(len(c.encode()) for c in chunks) + len(raw_text.encode()) + 4096
 
         if estimated > _CACHE_MAX_BYTES:
-            return
+            return False
         if cache_dir:
             _evict_lru(cache_dir, estimated, _CACHE_MAX_BYTES)
 
         with NamedTemporaryFile(dir=os.path.dirname(path) or ".", delete=False) as temporary:
             temporary_path = temporary.name
-            np.savez_compressed(temporary, embeddings=embeddings, chunks=np.asarray(chunks),
-                                text_hash=np.array([text_hash]), model=np.array([model]),
-                                raw_text=np.array([raw_text]))
+            fields = {"chunks": np.asarray(chunks), "text_hash": np.array([text_hash]),
+                      "raw_text": np.array([raw_text])}
+            if embeddings is not None:
+                fields.update(embeddings=embeddings, model=np.array([model]))
+            np.savez_compressed(temporary, **fields)
         if os.path.getsize(temporary_path) > _CACHE_MAX_BYTES:
-            return
+            return False
         os.replace(temporary_path, path)
         temporary_path = None
         actual_size = os.path.getsize(path)
@@ -186,9 +195,11 @@ def save_cache(path: str, chunks: list[str], embeddings: np.ndarray,
 
         if cache_dir:
             _touch_index(cache_dir, text_hash, path, actual_size)
+        return True
 
     except Exception as e:
         print(f"[Cache] Save failed: {e}", flush=True)
+        return False
     finally:
         if temporary_path:
             os.unlink(temporary_path)

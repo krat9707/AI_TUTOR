@@ -17,6 +17,7 @@ import requests
 
 from axiom.ai.agents import StudyAgents
 from axiom.ai.assistant import StudyAssistantHandler
+from axiom.ai.embedding_cache import cache_path, model_cache_key
 from axiom.ai.embeddings import CLOUDFLARE_MODEL, DIMENSIONS, EMBED_MODEL, embed_chunks, embed_query
 from axiom.ai.providers import get_base_url
 from axiom.ai.reranking import rerank
@@ -322,7 +323,8 @@ class StudyWorkflowTests(unittest.TestCase):
             np.testing.assert_array_equal(index.embeddings, new_vector)
             self.assertTrue(index.restore_cache("fixture"))
             embed.assert_called_once_with(["Legible scanned text"], "test-key", EMBED_MODEL)
-        with np.load(cached) as saved:
+        key = model_cache_key("fixture", EMBED_MODEL, index.chunks)
+        with np.load(cache_path(str(uploads), key)) as saved:
             self.assertEqual(saved["model"].item(), EMBED_MODEL)
 
     def test_voyage_distinguishes_document_and_query_embeddings(self):
@@ -385,9 +387,24 @@ class StudyWorkflowTests(unittest.TestCase):
             self.assertEqual(index.query("question", k=1), ["Second"])
             limited.return_value = False
             self.assertEqual(index.query("question", k=1), ["First"])
+            for quota_exhausted, expected in ((True, "Second"), (False, "First")):
+                limited.return_value = quota_exhausted
+                restarted = RAGHelper(cache_dir=str(self.root))
+                self.assertTrue(restarted.restore_cache("source"))
+                self.assertEqual(restarted.query("question", k=1), [expected])
         self.assertEqual([call.args[2] for call in embed.call_args_list], [CLOUDFLARE_MODEL, EMBED_MODEL])
         self.assertEqual([call.args[2] for call in query_embed.call_args_list],
-                         [CLOUDFLARE_MODEL, EMBED_MODEL, CLOUDFLARE_MODEL])
+                         [CLOUDFLARE_MODEL, EMBED_MODEL, CLOUDFLARE_MODEL, EMBED_MODEL, CLOUDFLARE_MODEL])
+
+    def test_hybrid_shortlist_keeps_exact_terms_and_semantic_matches(self):
+        index = RAGHelper()
+        index.chunks = ["A scenic coastal road"] * 24 + ["Protocol PX-719 uses a saline rinse."]
+        scores = np.asarray([1.0] + [0.5] * 23 + [0.0])
+        with (patch.object(index, "_semantic_scores", return_value=scores),
+              patch("axiom.ai.retrieval.rerank", return_value=None) as rank):
+            result = index.query("PX-719", k=2)
+        self.assertEqual(set(result), {index.chunks[0], index.chunks[-1]})
+        self.assertIn(index.chunks[-1], rank.call_args.args[1])
 
     def test_cloudflare_daily_quota_skips_both_endpoints_until_utc_reset(self):
         vector = [1.0] + [0.0] * (DIMENSIONS - 1)

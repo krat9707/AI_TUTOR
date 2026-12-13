@@ -46,6 +46,12 @@ Ship an industry-grade AI tutor with a documented architecture, tested learner w
 - During a planned worker shutdown, `SIGTERM` lets the current import finish and leaves later uploads queued for the next worker.
 - The remaining staging gates are deploying to a designated environment, signing in with a real test OAuth client, using hosted PostgreSQL over verified TLS, verifying a real bucket with scoped workload access, and timing backup and restore against representative data volume.
 
+## Retrieval evaluation evidence
+
+- Source search combines local BM25 and same-model vector ranks before reranking. Cloudflare remains the first provider for embeddings and reranking, with Voyage as fallback. The private source cache stores each embedding model independently so a quota switch and worker restart can reuse both sets of vectors.
+- On 12 synthetic questions at both 128 and 2,048 chunks per source, recall@3 was 100% for local hybrid and the pgvector candidate, 75% for BM25, and 66.7% for vectors alone. The hybrid MRR@3 was 0.75, matching BM25. CI checks the synthetic recall improvement.
+- At 2,048 chunks per source, warm p95 was about 0.22 ms for local hybrid and 6.8 ms for exact pgvector plus PostgreSQL full-text search over a local socket on PostgreSQL 18.6 and pgvector 0.8.7. Both SQL rankings were scoped by tenant, source, revision, and model. Keep local hybrid active while staging evaluates real embedding and tutor answer quality, provider spend, and concurrent latency on representative study material.
+
 ## Working agreement
 
 - Work through coherent checkpoints on `axiom-release-readiness`. Group related changes and verify the outcome before committing. The owner authorizes local commits without a separate approval request.
