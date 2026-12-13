@@ -37,6 +37,7 @@ Ship an industry-grade AI tutor with a documented architecture, tested learner w
 
 - `scripts/rehearse_cutover.py` runs in CI against disposable PostgreSQL and an S3 emulator. It reopens all six modes with a migrated account and existing login cookie, verifies ownership and saved work, and checks private media including PDF and audio range responses. It switches back to the SQLite snapshot before accepting new learner writes.
 - The PostgreSQL restore into a fresh database and bucket retains a note and recording saved after cutover. Local media fallback recovers an interrupted upload from its archived input once its lease expires. The original claim cannot publish after recovery.
+- The extended local rehearsal loaded 24 additional synthetic recordings (96 MiB) and archived 28 media objects and one staged input. Backup took about 0.22 seconds and restore about 0.40 seconds on local PostgreSQL 18.6 and the S3 emulator. The script emits JSON measurements. Hosted database and object-storage timings still need to be recorded.
 
 ## Staging deployment evidence
 
@@ -44,6 +45,7 @@ Ship an industry-grade AI tutor with a documented architecture, tested learner w
 - The loopback staging test uses the production app settings with real HTTPS and PostgreSQL certificate verification. It checks the anonymous ingress flow, Google authorization redirect and cancellation, and avatar persistence across restart.
 - The worker CLI reports ready uploads, retry delays, running jobs, and expired leases from a read-only database snapshot.
 - During a planned worker shutdown, `SIGTERM` lets the current import finish and leaves later uploads queued for the next worker.
+- The single-host staging manifest packages explicit migration, web readiness, and worker shutdown around one image reference. Docker Compose 2.39.4 validated its configuration. The authenticated HTTPS check reopened all six workspaces, ran the separate ingestion worker on PDF, text, audio, and YouTube fixtures, verified range requests and tenant isolation, and removed the temporary spaces. This run used local PostgreSQL over verified TLS, local media, and fixture responses for audio and YouTube.
 - The remaining staging gates are deploying to a designated environment, signing in with a real test OAuth client, using hosted PostgreSQL over verified TLS, verifying a real bucket with scoped workload access, and timing backup and restore against representative data volume.
 
 ## Retrieval evaluation evidence

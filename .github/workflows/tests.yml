@@ -68,7 +68,7 @@ jobs:
       - name: Rehearse database and media cutover and recovery
         run: |
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
-          poetry run python scripts/rehearse_cutover.py
+          poetry run python scripts/rehearse_cutover.py --recordings 4
 
       - name: Verify production mode over HTTPS and PostgreSQL TLS
         run: |
@@ -105,6 +105,18 @@ jobs:
 
       - name: Build the web and worker image
         run: docker build --tag axiom:ci .
+
+      - name: Validate the staging deployment manifest
+        env:
+          AXIOM_STAGING_IMAGE: axiom:ci
+          AXIOM_STAGING_HOST: staging.example.test
+          AXIOM_STAGING_SERVICE_ENV: ${{ runner.temp }}/axiom-ci/runtime.env
+          AXIOM_STAGING_DB_CA: ${{ runner.temp }}/axiom-ci/postgres-ca.pem
+          AXIOM_STAGING_AVATARS: ${{ runner.temp }}/axiom-ci/avatars
+        run: |
+          mkdir -p "$AXIOM_STAGING_AVATARS"
+          touch "$AXIOM_STAGING_SERVICE_ENV" "$AXIOM_STAGING_DB_CA"
+          docker compose --env-file "$AXIOM_STAGING_SERVICE_ENV" -f deploy/staging.compose.yml --profile release config --quiet
 
       - name: Exercise the packaged runtime without network access
         run: |

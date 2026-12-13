@@ -245,6 +245,12 @@ poetry run python scripts/rehearse_cutover.py
 
 The rehearsal creates a temporary PostgreSQL cluster and uses an in-process S3 emulator with synthetic learner data. It tests rollback before writes, restore of work saved after cutover, and recovery after an interrupted worker's lease expires.
 
+Add synthetic recordings to exercise backup and restore at a larger media volume. The JSON report records the database and schema versions, media bytes and object counts, and elapsed time for import, backup, restore, and workspace verification.
+
+```sh
+poetry run python scripts/rehearse_cutover.py --recordings 24 --recording-mib 4 --report recovery-report.json
+```
+
 ### Staging deployment
 
 Build an image from the release commit with `docker build -t axiom:staging .`. The image includes the locked backend, Vite manifest and assets, and local PDF.js files. It uses an unprivileged user and omits local environment files, uploads, and avatars. Use the same image for the web service, ingestion worker, and migration job. [Docker multi-stage builds](https://docs.docker.com/build/building/multi-stage/)
@@ -254,11 +260,56 @@ Build an image from the release commit with `docker build -t axiom:staging .`. T
 3. If staging uses Google sign-in, inject the staging OAuth client ID and secret and register the exact HTTPS `/auth/google/callback` URI in the Google console. Use a designated staging test account for the browser sign-in. [Google OAuth redirect URIs](https://developers.google.com/identity/protocols/oauth2/web-server)
 4. Run the read-only ingress check after deployment. Include `--google` for OAuth and `--http-redirect-from` when public HTTP is available. Then roll through the six study modes with a synthetic account, reopen its work, verify PDF and audio playback from the private bucket, and confirm that a second account cannot access the media. Verify the worker consumes queued uploads with its own workload identity. Run the [cutover procedure](#database-and-media-cutover-procedure) on representative synthetic data and record the backup and restore duration.
 
+#### Single-host Compose deployment
+
+`deploy/staging.compose.yml` runs migration, web, and worker from the same release image with hosted PostgreSQL and object storage. It binds the web port to loopback for an HTTPS proxy on the host. The worker has ten minutes to finish an active job when stopped. Use Docker Compose 2.30 or later for the raw service environment file. [Compose service environment files](https://docs.docker.com/reference/compose-file/container-spec/#env_file)
+
+Keep the runtime credentials in a private file outside the repository. Set `DATABASE_URL` with `sslmode=verify-full`, `SECRET_KEY`, `AXIOM_TRUSTED_HOSTS`, and the private `AXIOM_S3_BUCKET` and `AXIOM_S3_PREFIX` in that file. Include OAuth and provider settings as needed. The manifest sets `PGSSLROOTCERT` to the mounted CA path. Use the same hostname in `AXIOM_TRUSTED_HOSTS`, `AXIOM_STAGING_HOST`, and the reverse proxy `Host` header.
+
+Prepare the deployment inputs in a separate file and substitute the actual image reference and host paths. Use the registry digest for a repeatable rollout, and prepare the avatar directory so UID `10001` can write to it.
+
+```dotenv
+AXIOM_STAGING_IMAGE=axiom:staging
+AXIOM_STAGING_HOST=staging.example.com
+AXIOM_STAGING_SERVICE_ENV=/srv/axiom-staging/runtime.env
+AXIOM_STAGING_DB_CA=/srv/axiom-staging/postgres-ca.pem
+AXIOM_STAGING_AVATARS=/srv/axiom-staging/avatars
+```
+
+```sh
+staging() {
+  docker compose --project-name axiom-staging --env-file /srv/axiom-staging/deployment.env \
+    -f deploy/staging.compose.yml "$@"
+}
+staging config --quiet
+staging run --rm migrate
+staging up -d --wait --wait-timeout 90
+```
+
+For a schema-changing upgrade, pause learner traffic and stop the web and worker before running the backup and migration. Keep the previous image reference with the backup. Roll back the application against the same database only when the previous image supports its schema. Use the paired database, media, and avatar recovery procedure when the schema differs. After the new deployment accepts writes, recover against a backup that includes those writes.
+
+#### Post-deployment checks
+
 ```sh
 poetry run python scripts/verify_staging.py https://staging.example.com \
   --http-redirect-from http://staging.example.com --google
 ```
 
 The verifier checks HTTPS certificate validation, liveness and database readiness, the login script, HSTS, private caching and session cookies, and the Google redirect and cancellation when requested. Complete Google consent and sign-in in a browser to verify the provider exchange. The local companion `poetry run python scripts/test_staging.py` exercises production mode on loopback with real HTTPS and PostgreSQL certificate verification after the frontend is built. It requires `openssl`, `initdb`, and `pg_ctl` on `PATH` and the PostgreSQL extra installed.
+
+Run the authenticated check with two dedicated staging accounts. Supply `AXIOM_STAGING_OWNER_LOGIN`, `AXIOM_STAGING_OWNER_PASSWORD`, `AXIOM_STAGING_OBSERVER_LOGIN`, and `AXIOM_STAGING_OBSERVER_PASSWORD` through the environment. The check creates and reopens six temporary workspaces, confirms saved notes and media access, and removes the workspaces it created. PDF and text exercise the deployed worker on every run. Supply audio and YouTube fixtures to cover those imports as well. Import can consume configured provider quota. The JSON output lists the modes and imports exercised.
+
+```sh
+poetry run python scripts/verify_staging_study.py https://staging.example.com \
+  --pdf /path/to/synthetic-lesson.pdf --audio /path/to/synthetic-lesson.wav \
+  --youtube 'https://youtu.be/VIDEO_ID'
+```
+
+Schedule the operations check with the staging alert destination after verifying web and worker events in their shared log stream. Run it against the same deployed configuration so queue checks use the staging database.
+
+```sh
+staging logs --since 15m --no-log-prefix --no-color web worker | \
+  staging exec -T web python -m axiom.operations --logs - --queue --check
+```
 
 Liveness: `/health/live`; database readiness: `/health/ready`. These do not measure worker availability or provider health. Do not deploy this interim implementation as a production-ready release.

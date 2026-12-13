@@ -1,5 +1,6 @@
 """Rehearse a database and media cutover with synthetic data and no external services."""
 
+import argparse
 import base64
 import io
 import json
@@ -15,12 +16,14 @@ import wave
 from contextlib import closing, contextmanager, redirect_stdout
 from datetime import timedelta
 from pathlib import Path
+from time import perf_counter
 from unittest.mock import patch
 
 import boto3
 from httpx import Cookies
 from moto import mock_aws
 from pypdf import PdfWriter
+from sqlalchemy import select
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
@@ -29,7 +32,7 @@ from axiom import create_app
 from axiom.database import Database, database_url
 from axiom.migrations import LATEST_VERSION, schema_version, upgrade_database
 from axiom.migrations.transfer import copy_sqlite
-from axiom.models import IngestionJob, utc_now
+from axiom.models import IngestionJob, StudySession, User, utc_now
 from axiom.services import jobs
 from axiom.storage import LocalObjectStore, SourceSpool, make_storage
 from axiom.storage_transfer import copy_referenced, main as transfer_media
@@ -74,7 +77,7 @@ def deny_network(*args, **kwargs):
 
 
 class CutoverRehearsal(unittest.TestCase):
-    def __init__(self, root, postgres, s3):
+    def __init__(self, root, postgres, s3, *, recordings, recording_mib):
         super().__init__("runTest")
         self.root = root
         self.postgres = postgres
@@ -93,6 +96,9 @@ class CutoverRehearsal(unittest.TestCase):
         self.replacement_audio = audio_fixture(2)
         self.note = "Réviser l’équation avant le test."
         self.new_note = "A note saved after switching to PostgreSQL."
+        self.recordings = recordings
+        self.recording_mib = recording_mib
+        self.report = {"additional_recordings": recordings, "additional_media_bytes": 0, "phases_seconds": {}}
 
     def make_bucket(self, bucket):
         with closing(self.s3.client("s3")) as s3:
@@ -242,11 +248,43 @@ class CutoverRehearsal(unittest.TestCase):
         subprocess.run([executable, "--host", url.query["host"], "--port", url.query["port"],
                         "--username", url.username, "--dbname", url.database, *options], check=True)
 
+    @contextmanager
+    def measure(self, phase):
+        start = perf_counter()
+        yield
+        self.report["phases_seconds"][phase] = round(perf_counter() - start, 3)
+
+    def seed_recovery_volume(self, database, storage):
+        if not self.recordings:
+            return []
+        media = self.root / "bulk-recording.wav"
+        keys = []
+        with database.transaction() as db:
+            user = User(username="recovery-volume", email="recovery-volume@example.test", password="fixture-only")
+            for index in range(self.recordings):
+                study = StudySession(user=user, content_type="audio", topic=f"Synthetic recording {index + 1}",
+                                     raw_text="A synthetic transcript for the recovery-volume rehearsal.")
+                db.add(study)
+                db.flush()
+                study.pdf_filename = f"{study.sid}_recording.wav"
+                with wave.open(str(media), "wb") as wav:
+                    wav.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+                    block = (index % 32768).to_bytes(2, "little") * (512 * 1024)
+                    for _ in range(self.recording_mib):
+                        wav.writeframesraw(block)
+                storage.put_file(study.pdf_filename, media)
+                keys.append(study.pdf_filename)
+                self.report["additional_media_bytes"] += media.stat().st_size
+        return keys
+
     def runTest(self):
         origin = self.enterContext(closing(Database(self.sqlite)))
         primary = self.enterContext(closing(Database(self.postgres)))
         upgrade_database(origin.engine)
         upgrade_database(primary.engine)
+        with primary.engine.connect() as connection:
+            self.report["postgresql"] = connection.exec_driver_sql("SHOW server_version").scalar_one()
+        self.report["schema_version"] = LATEST_VERSION
 
         with self.web(self.sqlite, self.original_uploads, self.original_avatars) as web:
             text_id = self.seed(web, origin)
@@ -260,10 +298,11 @@ class CutoverRehearsal(unittest.TestCase):
         sqlite_backup = self.root / "pre-cutover.db"
         with closing(sqlite3.connect(self.sqlite_path)) as source, closing(sqlite3.connect(sqlite_backup)) as backup:
             source.backup(backup)
-        self.assertEqual(copy_sqlite(sqlite_backup, primary), {"user": 1, "study_session": 6, "interaction": 7, "ingestion_job": 4})
         original_media = LocalObjectStore(self.original_uploads)
         live = self.enterContext(closing(make_storage(self.root / "web-cache", self.live_bucket)))
-        self.assertEqual(copy_referenced(primary, original_media, live), {"media": 3, "staged": 0})
+        with self.measure("import_sqlite_and_media"):
+            self.assertEqual(copy_sqlite(sqlite_backup, primary), {"user": 1, "study_session": 6, "interaction": 7, "ingestion_job": 4})
+            self.assertEqual(copy_referenced(primary, original_media, live), {"media": 3, "staged": 0})
 
         with self.web(self.postgres, self.root / "web-cache", self.original_avatars, self.live_bucket) as web:
             media_urls = self.check_study_work(web)
@@ -288,27 +327,36 @@ class CutoverRehearsal(unittest.TestCase):
             self.assertIsNotNone(interrupted)
             self.assertEqual(self.status(web, "audio", active_id)["status"], "running")
 
+        bulk_keys = self.seed_recovery_volume(primary, live)
+        expected = {"media": 4 + self.recordings, "staged": 1}
         backup_dir = self.root / "post-cutover-backup"
         backup_dir.mkdir(mode=0o700)
         archive = backup_dir / "database.dump"
-        self.pg_tool("pg_dump", self.postgres, "--format=custom", "--no-owner", "--no-privileges", "--file", archive)
         archive_media = LocalObjectStore(backup_dir / "media")
-        self.assertEqual(copy_referenced(primary, live, archive_media), {"media": 4, "staged": 1})
-        saved_avatars = shutil.copytree(self.original_avatars, backup_dir / "avatars")
+        with self.measure("backup"):
+            self.pg_tool("pg_dump", self.postgres, "--format=custom", "--no-owner", "--no-privileges", "--file", archive)
+            self.report["archived_objects"] = copy_referenced(primary, live, archive_media)
+            self.assertEqual(self.report["archived_objects"], expected)
+            saved_avatars = shutil.copytree(self.original_avatars, backup_dir / "avatars")
+        self.report["database_dump_bytes"] = archive.stat().st_size
 
-        with primary.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
-            connection.exec_driver_sql("CREATE DATABASE axiom_recovery")
         recovery_url = self.postgres.set(database="axiom_recovery")
-        self.pg_tool("pg_restore", recovery_url, "--single-transaction", "--exit-on-error", "--no-owner", "--no-privileges", archive)
-        recovered = self.enterContext(closing(Database(recovery_url)))
-        self.assertEqual(schema_version(recovered.engine), LATEST_VERSION)
         restored = self.enterContext(closing(make_storage(self.root / "restored-web", self.recovery_bucket)))
-        self.assertEqual(copy_referenced(recovered, archive_media, restored), {"media": 4, "staged": 1})
-        restored_avatars = shutil.copytree(saved_avatars, self.root / "restored-avatars")
-        with self.web(recovery_url, self.root / "restored-web", restored_avatars, self.recovery_bucket) as web:
-            media_urls = self.check_study_work(web, after_cutover=True)
-            self.check_ownership(web, media_urls, existing=True)
-            self.assertEqual(self.status(web, "audio", active_id)["status"], "running")
+        with self.measure("restore"):
+            with primary.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+                connection.exec_driver_sql("CREATE DATABASE axiom_recovery")
+            self.pg_tool("pg_restore", recovery_url, "--single-transaction", "--exit-on-error", "--no-owner", "--no-privileges", archive)
+            recovered = self.enterContext(closing(Database(recovery_url)))
+            self.assertEqual(schema_version(recovered.engine), LATEST_VERSION)
+            self.assertEqual(copy_referenced(recovered, archive_media, restored), expected)
+            restored_avatars = shutil.copytree(saved_avatars, self.root / "restored-avatars")
+        with self.measure("verify_restored_workspaces"):
+            with self.web(recovery_url, self.root / "restored-web", restored_avatars, self.recovery_bucket) as web:
+                media_urls = self.check_study_work(web, after_cutover=True)
+                self.check_ownership(web, media_urls, existing=True)
+                self.assertEqual(self.status(web, "audio", active_id)["status"], "running")
+            for key in bulk_keys:
+                self.assertEqual(restored.stat(key).size, 44 + self.recording_mib * 1024 * 1024)
 
         # Keep PostgreSQL after accepting writes. Switch media to a verified local copy during recovery.
         fallback_dir = self.root / "recovered-local-media"
@@ -318,7 +366,7 @@ class CutoverRehearsal(unittest.TestCase):
         transfer_output = io.StringIO()
         with (patch.object(sys, "argv", arguments), patch.dict(os.environ, config), redirect_stdout(transfer_output)):
             transfer_media()
-        self.assertIn("Verified 4 media objects and 1 active job inputs.", transfer_output.getvalue())
+        self.assertIn(f"Verified {expected['media']} media objects and 1 active job inputs.", transfer_output.getvalue())
         fallback = LocalObjectStore(fallback_dir)
         with self.web(recovery_url, fallback_dir, restored_avatars) as web:
             self.check_study_work(web, after_cutover=True)
@@ -335,6 +383,13 @@ class CutoverRehearsal(unittest.TestCase):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--recordings", type=int, default=0, help="Extra synthetic recordings loaded before backup")
+    parser.add_argument("--recording-mib", type=int, default=1, help="MiB of WAV data per extra recording")
+    parser.add_argument("--report", type=Path, help="Write measurements and backup counts as JSON after a successful run")
+    args = parser.parse_args()
+    if args.recordings < 0 or not 1 <= args.recording_mib <= 25:
+        parser.error("Use a nonnegative recording count and a recording size between 1 and 25 MiB")
     environment = {name: value for name, value in os.environ.items()
                    if not name.startswith(("AXIOM_", "AWS_", "DB_", "PG"))}
     environment.update(PYTHON_DOTENV_DISABLED="1", GROQ_API_KEY="fixture-only")
@@ -355,8 +410,15 @@ def main():
     ):
         session = boto3.Session(aws_access_key_id="fixture", aws_secret_access_key="fixture", region_name="us-east-1")
         with patch("boto3.client", side_effect=session.client):
-            test = CutoverRehearsal(root, postgres, session)
-            return not unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([test])).wasSuccessful()
+            test = CutoverRehearsal(root, postgres, session, recordings=args.recordings, recording_mib=args.recording_mib)
+            passed = unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([test])).wasSuccessful()
+            if passed:
+                report = json.dumps(test.report, indent=2)
+                if args.report:
+                    args.report.write_text(report + "\n", encoding="utf-8")
+                else:
+                    print(report)
+            return not passed
 
 
 if __name__ == "__main__":

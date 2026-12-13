@@ -1,0 +1,64 @@
+x-postgres-ca: &postgres-ca
+  type: bind
+  source: ${AXIOM_STAGING_DB_CA:?Set the host path to the PostgreSQL CA bundle}
+  target: /run/axiom/postgres-ca.pem
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-axiom: &axiom
+  image: ${AXIOM_STAGING_IMAGE:?Set the staging image reference}
+  env_file:
+    - path: ${AXIOM_STAGING_SERVICE_ENV:?Set the path to the staging service environment file}
+      format: raw
+  environment:
+    AXIOM_ENV: production
+    AXIOM_UPLOAD_DIR: /var/lib/axiom/uploads
+    AXIOM_AVATAR_DIR: /var/lib/axiom/avatars
+    AXIOM_PROBE_HOST: ${AXIOM_STAGING_HOST:?Set the public staging host}
+    PGSSLROOTCERT: /run/axiom/postgres-ca.pem
+  volumes:
+    - *postgres-ca
+  init: true
+  security_opt:
+    - no-new-privileges:true
+
+services:
+  migrate:
+    <<: *axiom
+    profiles: [release]
+    command: [python, -m, axiom.migrations, upgrade]
+
+  web:
+    <<: *axiom
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${AXIOM_STAGING_PORT:-8000}:8000"
+    volumes:
+      - *postgres-ca
+      - type: bind
+        source: ${AXIOM_STAGING_AVATARS:?Set the persistent staging avatar directory}
+        target: /var/lib/axiom/avatars
+        bind:
+          create_host_path: false
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import http.client, json, os;
+          connection = http.client.HTTPConnection('127.0.0.1', 8000, timeout=3);
+          connection.request('GET', '/health/ready', headers={'Host': os.environ['AXIOM_PROBE_HOST']});
+          response = connection.getresponse();
+          assert response.status == 200 and json.load(response) == {'status': 'ready'}
+      interval: 10s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+
+  worker:
+    <<: *axiom
+    restart: unless-stopped
+    command: [python, -m, axiom.worker]
+    stop_grace_period: 10m
