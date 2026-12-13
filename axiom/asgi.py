@@ -27,6 +27,7 @@ from .rate_limits import RateLimited, RequestRateLimits, client_network
 from .security import HTTPBoundary, SessionCookies, csrf_rejection
 from .services import accounts, auth_sessions, documents, google_login as google, jobs, media_sources, sessions, uploads as source_uploads, youtube
 from .services.errors import ServiceError
+from .services.provider_credentials import ProviderCredentials
 from .storage import StorageUnavailable, make_storage
 from .tutor_capacity import TutorBusy, TutorCapacity
 from .tutor_routes import TUTOR_ROUTES
@@ -92,6 +93,7 @@ def create_asgi_app(config=None):
     limits = RequestRateLimits(config)
     media_limiter = CapacityLimiter(4)
     cookies = SessionCookies(config["SECRET_KEY"], secure=production)
+    provider_credentials = ProviderCredentials(config["AXIOM_CREDENTIAL_KEY"])
     database = open_database(config)
     try:
         storage = make_storage(uploads, config)
@@ -411,7 +413,7 @@ def create_asgi_app(config=None):
     @app.post("/api/user/supadata_key")
     async def save_provider_key(request: Request):
         def save(db, user, body):
-            accounts.save_provider_key(db, user, read_json(body))
+            provider_credentials.save_supadata(db, user, read_json(body))
             return {"ok": True}
         return await session_endpoint(request, save, body_loader=_json_body)
 

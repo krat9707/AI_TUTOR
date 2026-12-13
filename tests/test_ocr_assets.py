@@ -75,3 +75,10 @@ class OCRAssetTests(unittest.TestCase):
         self.assertEqual(assets.figure("https://assets.example/one"), figure)
         self.assertIsNone(assets.figure("https://assets.example/two"))
         self.resolve.assert_called_once()
+
+    def test_failed_download_still_consumes_the_figure_budget(self):
+        assets = self.assets(lambda _request: httpx.Response(200, stream=httpx.ByteStream(b"too large")), "93.184.215.14")
+        assets.remaining_bytes = 3
+        self.assertIsNone(assets.figure("https://assets.example/one"))
+        self.assertIsNone(assets.figure("https://assets.example/two"))
+        self.resolve.assert_called_once()

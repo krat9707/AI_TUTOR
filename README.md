@@ -203,6 +203,17 @@ The relational transfer command `poetry run python -m axiom.migrations copy-sqli
 
 Web and worker must point to the same database. PDF, text, audio, and YouTube jobs report durable status, use renewable leases and bounded retries, and publish against the current source revision. The owning account can reopen a pending session to follow progress. YouTube quota failures can be retried from the same session after updating the Supadata key.
 
+#### Personal Supadata keys
+
+Schema version 8 removes the legacy plaintext personal keys. Stop older web and worker processes and apply the migration before starting the updated app. Learners can enter personal keys again through Profile or the YouTube retry prompt. The shared `SUPADATA_KEYS` pool can continue to be configured through the environment.
+
+```sh
+poetry install
+poetry run python -m axiom.migrations upgrade
+```
+
+To enable personal keys, set `AXIOM_CREDENTIAL_KEY` to a base64url-encoded secret generated from 32 random bytes. Use the same secret on the web replicas and workers within one environment. Preserve it separately from the database backup to read encrypted keys after a restore. Each environment should have its own encryption key. The SQLite transfer copies accounts and study content. Learners can enter their personal key in the destination environment. Previously stored plaintext keys may still exist in older backups. [Authenticated encryption](https://cryptography.io/en/latest/hazmat/primitives/aead/#cryptography.hazmat.primitives.ciphers.aead.AESGCM)
+
 Inspect the queue from a shell with the worker's database configuration.
 
 ```sh

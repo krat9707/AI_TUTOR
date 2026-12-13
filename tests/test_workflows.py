@@ -477,8 +477,14 @@ class StudyWorkflowTests(unittest.TestCase):
         source = self.root / "fixture.pdf"
         source.write_bytes(b"mock PDF")
         seen = []
+        figure = b"\xff\xd8\xfffixture"
 
         def parse_response(request):
+            if request.url.path == "/chart.jpg":
+                seen.append("FIGURE")
+                self.assertNotIn("Authorization", request.headers)
+                self.assertEqual(request.extensions["sni_hostname"], "assets.example")
+                return httpx.Response(200, content=figure)
             seen.append(request.method)
             self.assertEqual(request.headers["Authorization"], "Bearer test-key")
             if request.method == "POST":
@@ -491,17 +497,24 @@ class StudyWorkflowTests(unittest.TestCase):
             return httpx.Response(200, json={
                 "job": {"status": "COMPLETED"},
                 "markdown": {"pages": [{"page_number": 2, "success": True, "markdown": "Scanned lesson"}]},
+                "images_content_metadata": {"images": [{"filename": "chart.jpg", "page_number": 2,
+                                                        "presigned_url": "https://assets.example/chart.jpg"}]},
             })
 
-        client = httpx.Client(transport=httpx.MockTransport(parse_response),
-                              headers={"Authorization": "Bearer test-key"})
-        with patch.dict(os.environ, {"PADDLEOCR_ACCESS_TOKEN": "test-token", "LLAMA_CLOUD_API_KEY": "test-key"}), \
-             patch("axiom.ocr._paddle_pages", side_effect=OSError("Paddle unavailable")), \
-             patch("axiom.ocr.time.sleep"), \
-             patch("axiom.ocr.httpx.Client", return_value=client):
+        build_client = httpx.Client
+        address = (None, None, None, "", ("93.184.215.14", 443))
+        with (patch.dict(os.environ, {"PADDLEOCR_ACCESS_TOKEN": "test-token", "LLAMA_CLOUD_API_KEY": "test-key",
+                                      "AXIOM_OCR_ASSET_HOSTS": "assets.example"}),
+              patch("axiom.ocr._paddle_pages", side_effect=OSError("Paddle unavailable")),
+              patch("axiom.ocr.time.sleep"), patch("axiom.ocr_assets.socket.getaddrinfo", return_value=[address]),
+              patch("axiom.ocr.httpx.Client", side_effect=lambda **options:
+                    build_client(transport=httpx.MockTransport(parse_response), **options))):
             parsed = ocr_pdf(str(source))
-        self.assertEqual(seen, ["POST", "GET", "GET"])
-        self.assertEqual(parsed["pages"], [{"index": 1, "markdown": "Scanned lesson", "images": []}])
+        self.assertEqual(seen, ["POST", "GET", "GET", "FIGURE"])
+        self.assertEqual(parsed["pages"], [{"index": 1, "markdown": "Scanned lesson", "images": [
+            {"id": "chart.jpg", "image_base64": base64.b64encode(figure).decode(), "top_left_x": None,
+             "top_left_y": None, "width": None, "height": None},
+        ]}])
 
     def test_paddleocr_uses_ai_studio_jobs_and_signed_results(self):
         source = self.root / "fixture.pdf"

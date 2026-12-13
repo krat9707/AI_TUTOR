@@ -251,7 +251,7 @@ version = "2.1.1"
 description = "Foreign Function Interface for Python calling C code."
 optional = false
 python-versions = ">=3.10"
-groups = ["storage-test"]
+groups = ["main", "storage-test"]
 markers = "platform_python_implementation != \"PyPy\""
 files = [
     {file = "cffi-2.1.1-cp310-cp310-macosx_10_15_x86_64.whl", hash = "sha256:baed1e86cc735622097354b9d1281406caf42ff42a886d29faa8e8d1630333be"},
@@ -516,7 +516,7 @@ version = "51.0.1"
 description = "cryptography is a package which provides cryptographic recipes and primitives to Python developers."
 optional = false
 python-versions = "!=3.9.0,!=3.9.1,>=3.9"
-groups = ["storage-test"]
+groups = ["main", "storage-test"]
 files = [
     {file = "cryptography-51.0.1-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:bd30acaa76c9f3a0037cb2a9250558bf207b98b9fc97dc1322654986f8a789c2"},
     {file = "cryptography-51.0.1-cp311-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:51cc4746ce08b4c6eb6d923e2951e020f4caf4f42a9859a9e24a6fa9ca448536"},
@@ -1677,7 +1677,7 @@ version = "3.12"
 description = "C parser in Python"
 optional = false
 python-versions = ">=3.11"
-groups = ["storage-test"]
+groups = ["main", "storage-test"]
 markers = "platform_python_implementation != \"PyPy\" and implementation_name != \"PyPy\""
 files = [
     {file = "pycparser-3.12-py3-none-any.whl", hash = "sha256:a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e"},
@@ -2432,4 +2432,4 @@ s3 = ["boto3"]
 [metadata]
 lock-version = "2.1"
 python-versions = "^3.11"
-content-hash = "13d23ec4837683a2503a1ce585fd01edc4018b69e80c5857b016b7984a9f0211"
+content-hash = "13c82aa4084fcd5f0dfcc95c17d0117bf770bbaf7ec1b747ada271a12c5fc5a6"

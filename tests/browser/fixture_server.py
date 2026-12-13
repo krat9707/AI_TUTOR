@@ -1,5 +1,6 @@
 """Serve the real Axiom app and worker with disposable browser-test data."""
 
+import base64
 import json
 import os
 import secrets
@@ -131,7 +132,8 @@ def main():
     with ExitStack() as stack:
         root = Path(stack.enter_context(TemporaryDirectory(prefix="axiom-browser-")))
         stack.enter_context(patch.dict(os.environ, {"PYTHON_DOTENV_DISABLED": "1", "AXIOM_S3_BUCKET": "",
-                                                   "GROQ_API_KEY": "fixture-only"}))
+                                                   "GROQ_API_KEY": "fixture-only",
+                                                   "AXIOM_CREDENTIAL_KEY": base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()}))
         database_url = f"sqlite:///{root / 'fixture.db'}"
         if os.getenv("AXIOM_BROWSER_POSTGRES") == "1":
             _, url = stack.enter_context(temporary_postgres())

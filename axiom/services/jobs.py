@@ -30,7 +30,7 @@ _ERROR_MESSAGES = {
     "audio_processing_failed": "Audio processing failed. Please retry.",
     "QUOTA_EXHAUSTED": "The app's transcript quota is exhausted. Add your own Supadata key to retry.",
     "USER_KEY_EXHAUSTED": "Your Supadata key has reached its quota.",
-    "USER_KEY_INVALID": "Supadata rejected your key. Update it to retry.",
+    "USER_KEY_INVALID": "The saved Supadata key is invalid or unavailable. Update it to retry.",
     "youtube_provider_unavailable": "The transcript provider is unavailable. Please retry.",
     "youtube_empty_transcript": "This video returned an empty transcript.",
     "youtube_no_transcript": "This video has no available transcript.",

@@ -83,6 +83,11 @@ Ship an industry-grade AI tutor with a documented architecture, tested learner w
 
 - PaddleOCR and LlamaParse result assets use credential-free, public-address-pinned HTTPS. Text and figure downloads have byte limits, and figures have a per-job count limit. A deployment can restrict delivery to exact hostnames. Tests cover signed paths, blocked destinations and redirects, size limits, and PaddleOCR text and figures. Real delivery hostnames and response sizes remain staging checks.
 
+## Provider credential storage evidence
+
+- Schema version 8 removes the legacy plaintext Supadata key column. The web process encrypts a learner's replacement key with authenticated encryption bound to their account. The worker uses the same deployment key to read it when processing a YouTube job. Unreadable keys use the existing key-entry and retry flow. The shared environment key pool remains available.
+- Synthetic checks cover fresh ciphertext on key replacement, rejection of ciphertext from another account, and worker retrieval through existing YouTube retries. The schema upgrade and shared encryption-key configuration are the deployment checkpoint.
+
 ## Tutor evaluation and usage monitoring evidence
 
 - The authenticated tutor evaluation passes 12 synthetic PDF, text, audio, and YouTube questions and rejects all seven negative controls. CI checks evidence in the prompt, required answer facts, known contradictions, and abstention on missing information using predetermined replies.

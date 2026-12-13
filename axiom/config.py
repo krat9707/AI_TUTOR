@@ -21,6 +21,7 @@ def settings(overrides=None):
         "AXIOM_TRUSTED_HOSTS": tuple(value.strip().lower() for value in
                                      os.getenv("AXIOM_TRUSTED_HOSTS", "").split(",") if value.strip()),
         "SECRET_KEY": os.getenv("SECRET_KEY"),
+        "AXIOM_CREDENTIAL_KEY": os.getenv("AXIOM_CREDENTIAL_KEY", ""),
         "GOOGLE_REDIRECT_URI": os.getenv("GOOGLE_REDIRECT_URI", ""),
         "GOOGLE_CLIENT_ID": os.getenv("GOOGLE_CLIENT_ID", ""),
         "GOOGLE_CLIENT_SECRET": os.getenv("GOOGLE_CLIENT_SECRET", ""),

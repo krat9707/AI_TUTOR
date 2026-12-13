@@ -19,6 +19,7 @@ from ..source_state import invalidate_source_artifacts
 from . import jobs
 from .document_ingestion import source_key
 from .errors import ServiceError
+from .provider_credentials import stored_supadata_key
 
 log = logging.getLogger(__name__)
 TRANSCRIPT_URL = "https://api.supadata.ai/v1/transcript"
@@ -234,7 +235,7 @@ def prepare_queued_youtube(database, work, source, uploads):
         owner = db.get(User, work.user_id)
         if not study or not owner or study.user_id != owner.id or study.source_generation != work.generation:
             raise ServiceError("Source was replaced or cleared while processing", 409, code="superseded")
-        personal_key = owner.supadata_key
+        personal_key = stored_supadata_key(db, owner)
         old_title = study.video_title if study.youtube_id == video_id else ""
     return prepare_youtube(video_id, personal_key, work.owner_identity, old_title, uploads)
 

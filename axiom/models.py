@@ -3,7 +3,7 @@
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import Column, DateTime, ForeignKey, Integer, LargeBinary, String, Text
 from sqlalchemy.orm import relationship
 
 from .ai.providers import DEFAULT_MODEL_ID
@@ -28,10 +28,15 @@ class User(Base):
     avatar_seed = Column(String(40),  default="")
     avatar_url  = Column(String(200), default="")  # relative path e.g. avatars/uid.jpg
     pref_model_id = Column(String(40), default=DEFAULT_MODEL_ID)
-    supadata_key = Column(String(200), default="")
     created_at  = Column(DateTime,    default=utc_now)
     sessions    = relationship("StudySession", backref="user", lazy=True,
                                   cascade="all, delete-orphan")
+
+
+class SupadataCredential(Base):
+    __tablename__ = "supadata_credential"
+    user_id = Column(Integer, ForeignKey("user.id", ondelete="CASCADE"), primary_key=True)
+    ciphertext = Column(LargeBinary, nullable=False)
 
 
 class AuthSession(Base):

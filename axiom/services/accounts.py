@@ -79,16 +79,6 @@ def select_model(db: Session, user: User, model_id: str) -> dict:
     return model
 
 
-def save_provider_key(db: Session, user: User, data):
-    key = data.get("key") if isinstance(data, dict) else None
-    if not isinstance(key, str) or not key.strip():
-        raise ServiceError("Key cannot be empty")
-    if len(key.strip()) > 200:
-        raise ServiceError("Key is too long")
-    user.supadata_key = key.strip()
-    db.commit()
-
-
 def stats(db: Session, user_id):
     sessions = select(StudySession).where(StudySession.user_id == user_id)
     total_sessions = db.scalar(select(func.count()).select_from(StudySession).where(StudySession.user_id == user_id))

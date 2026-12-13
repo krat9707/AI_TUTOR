@@ -12,13 +12,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from sqlalchemy import String, select, text
-from ..models import StudySession, Interaction, IngestionJob
+from ..models import StudySession, Interaction, IngestionJob, User
 
 from ..database import Database, database_url
 from . import assert_current, upgrade_database
-from .v0001_baseline import users
 
-_TABLES = (users, StudySession.__table__, Interaction.__table__, IngestionJob.__table__)
+_TABLES = (User.__table__, StudySession.__table__, Interaction.__table__, IngestionJob.__table__)
 _BATCH_SIZE = 500
 
 

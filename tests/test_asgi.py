@@ -1,6 +1,8 @@
 """ASGI HTTP, authentication, and cross-account regression tests."""
 
+import base64
 import json
+import os
 import re
 import unittest
 from pathlib import Path
@@ -13,8 +15,9 @@ from sqlalchemy import text
 
 from axiom import create_app
 from axiom.ai.assistant import StudyAssistantHandler
-from axiom.models import IngestionJob, Interaction, StudySession, User
+from axiom.models import IngestionJob, Interaction, StudySession, SupadataCredential, User
 from axiom.services import jobs
+from axiom.services.provider_credentials import stored_supadata_key
 from axiom.worker import process_once
 from http_fixture import session_cookie
 
@@ -22,6 +25,8 @@ from http_fixture import session_cookie
 class ASGITests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         directory = Path(self.enterContext(TemporaryDirectory()))
+        key = base64.urlsafe_b64encode(b"x" * 32).decode("ascii")
+        self.enterContext(patch.dict(os.environ, {"AXIOM_CREDENTIAL_KEY": key}))
         self.config = {
             "TESTING": True, "AXIOM_ENV": "production", "SECRET_KEY": "fixture-only-" * 3,
             "AXIOM_TRUSTED_HOSTS": ("axiom.example.test",), "MAX_CONTENT_LENGTH": 512,
@@ -127,8 +132,9 @@ class ASGITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stored.read_bytes(), image)
         with self.database.session() as db:
             learner = db.query(User).one()
-            self.assertEqual((learner.full_name, learner.supadata_key, learner.avatar_url),
-                             ("Fixture Learner", "fixture-only", avatar.json()["avatar_url"]))
+            self.assertEqual((learner.full_name, learner.avatar_url), ("Fixture Learner", avatar.json()["avatar_url"]))
+            self.assertNotIn(b"fixture-only", db.get(SupadataCredential, learner.id).ciphertext)
+            self.assertEqual(stored_supadata_key(db, learner), "fixture-only")
             self.assertEqual(db.query(StudySession).one().provider, "openrouter")
 
         self.assertEqual((await self.client.post("/api/auth/logout", headers=headers)).status_code, 200)

@@ -6,10 +6,10 @@ from sqlalchemy import CheckConstraint, Column, Integer, MetaData, Table, inspec
 from sqlalchemy.engine import Engine
 
 from . import (v0001_baseline, v0002_lookup_indexes, v0003_ingestion_jobs, v0004_thread_ids,
-               v0005_ingestion_title, v0006_request_budgets, v0007_auth_sessions)
+               v0005_ingestion_title, v0006_request_budgets, v0007_auth_sessions, v0008_provider_credentials)
 
 _REVISIONS = (v0001_baseline, v0002_lookup_indexes, v0003_ingestion_jobs, v0004_thread_ids,
-              v0005_ingestion_title, v0006_request_budgets, v0007_auth_sessions)
+              v0005_ingestion_title, v0006_request_budgets, v0007_auth_sessions, v0008_provider_credentials)
 LATEST_VERSION = len(_REVISIONS)
 _metadata = MetaData()
 _version = Table("axiom_schema_version", _metadata,

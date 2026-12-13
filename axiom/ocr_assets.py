@@ -66,7 +66,7 @@ class OCRAssets(AbstractContextManager):
             raise TimeoutError("OCR asset download timed out")
         return remaining
 
-    def _fetch(self, raw_url, maximum, timeout):
+    def _fetch(self, raw_url, maximum, timeout, *, figure=False):
         self._remaining()
         url, hostname, addresses = _endpoints(raw_url, self.hosts)
         for address in addresses[:3]:
@@ -84,6 +84,8 @@ class OCRAssets(AbstractContextManager):
                     body = bytearray()
                     for chunk in response.iter_bytes(chunk_size=64 * 1024):
                         self._remaining()
+                        if figure:
+                            self.remaining_bytes -= len(chunk)
                         if len(body) + len(chunk) > maximum:
                             raise ValueError("OCR asset exceeds its size limit")
                         body.extend(chunk)
@@ -104,11 +106,10 @@ class OCRAssets(AbstractContextManager):
             return None
         self.remaining_figures -= 1
         try:
-            data = self._fetch(url, min(_MAX_FIGURE, self.remaining_bytes), 8)
+            data = self._fetch(url, min(_MAX_FIGURE, self.remaining_bytes), 8, figure=True)
         except (httpx.HTTPError, OSError, ValueError):
             log.warning("Could not download an OCR figure")
             return None
-        self.remaining_bytes -= len(data)
         if data.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a")):
             return data
         log.warning("OCR figure has an unsupported image format")
