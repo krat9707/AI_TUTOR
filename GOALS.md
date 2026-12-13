@@ -5,8 +5,9 @@ Ship an industry-grade AI tutor with a documented architecture, tested learner w
 ## Product scope
 
 - Keep topic study, free-form chat, PDF study, text study, audio study, and YouTube study available. Preserve the learner's ability to reopen their source material, notes, annotations, transcripts, summaries, practice material, and conversation history wherever those features apply.
-- For backend services, AI, data storage, and integrations, the owner authorizes independent rewrites and architectural improvements that preserve the intended results. Schemas, wire contracts, providers, and prompts can change. Provide migration and regression coverage for affected user data and workflows.
-- Replace obsolete implementations and remove temporary adapters after their replacements are verified. Intermediate local builds may break during the rewrite. Keep the release path and any data migration recoverable.
+- For backend services, AI, data storage, and integrations, the owner authorizes independent rewrites and architectural improvements that preserve the intended results. Schemas, wire contracts, providers, and prompts can change. Verify affected learner workflows with representative fixtures.
+- The owner considers the current migration data disposable. During the migration, existing database records, caches, indexes, and vector data may be deleted, reset, or rebuilt as needed. Fresh fixture data can be used to verify persistence, reopening, and recovery.
+- Replace obsolete implementations and remove temporary adapters after their replacements are verified. Intermediate local builds may break during the rewrite. Keep production release and recovery procedures verifiable.
 
 ## Engineering priorities
 
@@ -35,7 +36,7 @@ Ship an industry-grade AI tutor with a documented architecture, tested learner w
 
 ## Database and media cutover evidence
 
-- `scripts/rehearse_cutover.py` runs in CI against disposable PostgreSQL and an S3 emulator. It reopens all six modes with a migrated account and existing login cookie, verifies ownership and saved work, and checks private media including PDF and audio range responses. It switches back to the SQLite snapshot before accepting new learner writes.
+- `scripts/rehearse_cutover.py` runs in CI against disposable PostgreSQL and an S3 emulator. It verifies that migrated accounts sign in again and reopen all six modes, checks ownership and saved work, and verifies PDF and audio range responses. It switches back to the SQLite snapshot before accepting new learner writes.
 - The PostgreSQL restore into a fresh database and bucket retains a note and recording saved after cutover. Local media fallback recovers an interrupted upload from its archived input once its lease expires. The original claim cannot publish after recovery.
 - The extended local rehearsal loaded 24 additional synthetic recordings (96 MiB) and archived 28 media objects and one staged input. Backup took about 0.22 seconds and restore about 0.40 seconds on local PostgreSQL 18.6 and the S3 emulator. The script emits JSON measurements. Hosted database and object-storage timings still need to be recorded.
 - `python -m axiom.storage_audit --check` checks saved media and active inputs on local storage or a private bucket prefix. The opt-in cleanup handles aged abandoned worker files and rechecks current references and leases before removal. Recovery verification runs the read-only audit after restoring data. Tests cover legacy files, running leases, a new reference during cleanup, missing objects, and paginated S3 listing. Hosted storage permissions and lifecycle remain staging checks.
@@ -72,6 +73,11 @@ Ship an industry-grade AI tutor with a documented architecture, tested learner w
 
 - Cloudflare's account quota and Voyage's per-credential, endpoint, and model cooldowns are shared across application and worker processes through schema version 6. Cloudflare stays first for retrieval and resumes after the UTC reset. Voyage honors `Retry-After`, and BM25 remains available when both embedding providers are cooling down.
 - Synthetic tests covered a web observation reaching an independent ingestion worker, Cloudflare chat quota reports, transient Cloudflare capacity, and overlapping PostgreSQL cooldown writes. `python -m axiom.worker --provider-status` reads shared cooldowns without provider calls or credentials in its output. Live provider response behavior and spend remain staging checks.
+
+## Authentication lifecycle evidence
+
+- Schema version 7 stores hashed browser tokens and short-lived Google sign-in attempts in the shared database. Logout revokes the current token. Password changes rotate the current token and revoke the account's other sessions in the same transaction. The worker clears expired records.
+- Synthetic checks exercise copied cookies after logout and password changes, expired browser sessions, isolated PostgreSQL replicas, and concurrent Google callbacks with one provider exchange. The recovery rehearsal rotates the signing key and verifies that a cookie revoked after the backup stays invalid after restore. The real Google sign-in and hosted deployment remain staging checks.
 
 ## Tutor evaluation and usage monitoring evidence
 

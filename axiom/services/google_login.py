@@ -6,13 +6,15 @@ import hmac
 import secrets
 import uuid
 from dataclasses import dataclass
+from datetime import timedelta
 from urllib.parse import urlencode
 
 import requests
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 
-from ..models import User
+from ..models import OAuthAttempt, User, utc_now
+from .auth_sessions import token_digest
 
 
 @dataclass(frozen=True)
@@ -31,11 +33,16 @@ class GoogleSettings:
         return cls(config["GOOGLE_CLIENT_ID"], config["GOOGLE_CLIENT_SECRET"], uri)
 
 
-def authorization_url(settings, login_state):
+def authorization_url(db, settings, login_state):
+    previous = token_digest(login_state.get("oauth_state"))
+    if previous:
+        db.execute(delete(OAuthAttempt).where(OAuthAttempt.digest == previous))
     state = secrets.token_urlsafe(32)
     verifier = secrets.token_urlsafe(64)
+    db.add(OAuthAttempt(digest=token_digest(state), verifier=verifier, expires_at=utc_now() + timedelta(minutes=10)))
+    db.commit()
+    login_state.pop("oauth_verifier", None)
     login_state["oauth_state"] = state
-    login_state["oauth_verifier"] = verifier
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     params = {
         "client_id": settings.client_id, "redirect_uri": settings.redirect_uri, "response_type": "code",
@@ -45,16 +52,22 @@ def authorization_url(settings, login_state):
     return "https://accounts.google.com/o/oauth2/v2/auth?" + urlencode(params)
 
 
-def consume_callback(login_state, query):
+def consume_callback(db, login_state, query):
+    login_state.pop("oauth_verifier", None)
     expected = login_state.pop("oauth_state", "")
-    verifier = login_state.pop("oauth_verifier", "")
+    digest = token_digest(expected)
+    if not digest:
+        return None
+    row = db.execute(delete(OAuthAttempt).where(OAuthAttempt.digest == digest)
+                     .returning(OAuthAttempt.verifier, OAuthAttempt.expires_at)).one_or_none()
+    db.commit()
     received = query.get("state", "")
     code = query.get("code", "")
-    if (not received or not expected or not verifier
+    if (row is None or row.expires_at <= utc_now() or not received
             or not hmac.compare_digest(received.encode(), expected.encode())
             or query.get("error") or not code or len(code) > 4096):
         return None
-    return code, verifier
+    return code, row.verifier
 
 
 def fetch_identity(settings, code, verifier):

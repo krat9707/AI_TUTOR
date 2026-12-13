@@ -24,6 +24,7 @@ from axiom.ai.assistant import StudyAssistantHandler
 from axiom.database import Database
 from axiom.models import Interaction, StudySession, User
 from axiom.services import jobs
+from axiom.services.auth_sessions import issue as issue_auth_session
 from axiom.worker import process_once
 from scripts.postgres_fixture import temporary_postgres
 
@@ -71,7 +72,10 @@ def seed(app, count):
         learners = []
         for user, topic, source in zip(users, topics, sources, strict=True):
             token = "capacity-fixture"
-            cookie = app.state.cookies.serializer.dumps({"user_id": user.id, "csrf_token": token})
+            state = {}
+            issue_auth_session(db, state, user.id)
+            state["csrf_token"] = token
+            cookie = app.state.cookies.serializer.dumps(state)
             learners.append(Learner(topic.sid, source.sid, {"Cookie": f"session={cookie}", "X-CSRF-Token": token}))
         return learners
 

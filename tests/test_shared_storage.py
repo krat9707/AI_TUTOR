@@ -17,7 +17,7 @@ from axiom.storage import LocalObjectStore, SourceSpool, StorageUnavailable, mak
 from axiom.storage_audit import audit_storage
 from axiom.storage_transfer import copy_referenced
 from axiom.worker import process_once
-from http_fixture import CSRFClient, client_for, make_app
+from http_fixture import CSRFClient, client_for, make_app, session_cookie
 
 
 @unittest.skipUnless(find_spec("moto") and find_spec("boto3"), "Install the storage-test dependency group")
@@ -103,7 +103,7 @@ class SharedStorageTests(unittest.TestCase):
         with reader_app.state.database.transaction() as db:
             other = User(username="other", email="other@example.test", password="fixture")
             db.add(other)
-        signed = reader_app.state.cookies.serializer.dumps({"user_id": other.id})
+        signed = session_cookie(reader_app, other.id)
         with patch.object(reader_store, "stat", side_effect=AssertionError("Storage accessed before authorization")):
             denied = reader.get(url, headers={"Cookie": f"session={signed}"})
             self.assertEqual(denied.status_code, 404)

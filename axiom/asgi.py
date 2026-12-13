@@ -25,7 +25,7 @@ from .schemas import LoginRequest, ModelRequest, NotesRequest, ProfileRequest, R
 from .pages import register_pages
 from .rate_limits import RateLimited, RequestRateLimits, client_network
 from .security import HTTPBoundary, SessionCookies, csrf_rejection
-from .services import accounts, documents, google_login as google, jobs, media_sources, sessions, uploads as source_uploads, youtube
+from .services import accounts, auth_sessions, documents, google_login as google, jobs, media_sources, sessions, uploads as source_uploads, youtube
 from .services.errors import ServiceError
 from .storage import StorageUnavailable, make_storage
 from .tutor_capacity import TutorBusy, TutorCapacity
@@ -178,7 +178,7 @@ def create_asgi_app(config=None):
     def check_upload_owner(login_state, sid):
         # Verify ownership before parsing large uploads and again when submitting the job.
         with database.session() as db:
-            account = accounts.account_from_session(db, login_state)
+            account = auth_sessions.account_from_session(db, login_state)
             if account is None:
                 return session_response({"error": "Not authenticated"}, 401, login_state)
             try:
@@ -191,7 +191,7 @@ def create_asgi_app(config=None):
     def run_operation(request, operation, login_state, account_required, *args):
         try:
             with database.session() as db, use_provider_cooldowns(database):
-                actor = accounts.account_from_session(db, login_state) if account_required else login_state
+                actor = auth_sessions.account_from_session(db, login_state) if account_required else login_state
                 if actor is None:
                     return session_response({"error": "Not authenticated"}, 401, login_state)
                 payload = operation(db, actor, *args)
@@ -305,15 +305,15 @@ def create_asgi_app(config=None):
             data = validated_input(RegisterRequest, body)
             limits.take(db, limits.signup, network)
             user = accounts.register(db, data)
-            db.commit()
         else:
             data = validated_input(LoginRequest, body)
             limits.take(db, limits.login_network, network)
             user = accounts.login_account(db, data.identifier)
             subject = f"user:{user.id}" if user is not None else f"unrecognized:{data.identifier.casefold()}"
             limits.take(db, limits.login_account, subject)
-            user = accounts.authenticate(user, data)
-        accounts.sign_in(login_state, user.id)
+            user = accounts.authenticate(accounts.lock_account(db, user.id) if user is not None else None, data)
+        auth_sessions.issue(db, login_state, user.id)
+        db.commit()
         return {"ok": True, "redirect": "/dashboard"}
 
     @app.post("/api/auth/register")
@@ -328,12 +328,13 @@ def create_asgi_app(config=None):
 
     @app.post("/api/auth/logout")
     async def logout(request: Request):
-        def sign_out(_db, login_state):
-            login_state.clear()
+        def sign_out(db, login_state):
+            auth_sessions.revoke(db, login_state)
+            db.commit()
             return {"ok": True, "redirect": "/"}
         return await session_endpoint(request, sign_out, account_required=False)
 
-    @app.api_route("/auth/google", methods=["GET", "HEAD"])
+    @app.get("/auth/google")
     async def google_start(request: Request):
         login_state, rejection = login_boundary(request)
         if rejection is not None:
@@ -342,17 +343,24 @@ def create_asgi_app(config=None):
         if not settings.configured:
             response = Response("Google OAuth is not configured.", status_code=500, media_type="text/plain")
         else:
-            await run_in_threadpool(take_oauth, limits.oauth_start, peer(request))
-            response = RedirectResponse(google.authorization_url(settings, login_state), status_code=302)
+            def start(network):
+                with database.session() as db:
+                    limits.take(db, limits.oauth_start, network)
+                    return google.authorization_url(db, settings, login_state)
+            response = RedirectResponse(await run_in_threadpool(start, peer(request)), status_code=302)
         return cookies.save(login_state, response)
 
-    @app.api_route("/auth/google/callback", methods=["GET", "HEAD"])
+    @app.get("/auth/google/callback")
     async def google_callback(request: Request):
         login_state, rejection = login_boundary(request)
         if rejection is not None:
             return rejection
         settings = google.GoogleSettings.from_config(config, str(request.base_url))
-        callback = google.consume_callback(login_state, request.query_params)
+        def consume():
+            with database.session() as db:
+                return google.consume_callback(db, login_state, request.query_params)
+
+        callback = await run_in_threadpool(consume)
         identity = None
         if callback and settings.configured:
             await run_in_threadpool(take_oauth, limits.oauth_callback, peer(request))
@@ -360,24 +368,35 @@ def create_asgi_app(config=None):
 
         def resolve():
             with database.session() as db:
-                return google.resolve_account(db, identity)
+                user_id = google.resolve_account(db, identity)
+                if user_id is not None:
+                    auth_sessions.issue(db, login_state, user_id)
+                    db.commit()
+                return user_id
 
         user_id = await run_in_threadpool(resolve) if identity else None
-        if user_id is not None:
-            accounts.sign_in(login_state, user_id)
         target = "/dashboard" if user_id is not None else "/login"
         return cookies.save(login_state, RedirectResponse(target, status_code=302))
 
     @app.post("/api/auth/update_profile")
     async def update_profile(request: Request):
-        def update(db, user, body):
+        def update(db, login_state, body):
+            user = auth_sessions.account_from_session(db, login_state)
+            if user is None:
+                raise ServiceError("Not authenticated", 401)
             data = validated_input(ProfileRequest, body)
             if data.new_password:
                 limits.take(db, limits.password, user.id)
+                locked = accounts.lock_account(db, user.id)
+                user = auth_sessions.account_from_session(db, login_state) if locked else None
+                if user is None:
+                    raise ServiceError("Not authenticated", 401)
             accounts.update_profile(user, data)
+            if data.new_password:
+                auth_sessions.rotate_after_password_change(db, login_state, user.id)
             db.commit()
             return {"ok": True}
-        return await session_endpoint(request, update, body_loader=_json_body)
+        return await session_endpoint(request, update, body_loader=_json_body, account_required=False)
 
     @app.post("/api/auth/upload_avatar")
     async def upload_avatar(request: Request):

@@ -15,7 +15,7 @@ from .frontend import FrontendUnavailable, frontend_entry
 from .markdown import render_session_markdown
 from .models import Interaction
 from .security import csrf_token
-from .services import accounts, history as study_history, sessions, youtube
+from .services import accounts, auth_sessions, history as study_history, sessions, youtube
 from .services.errors import ServiceError
 
 
@@ -36,7 +36,7 @@ def register_pages(app, database, cookies):
 
     def logged_in(request, login, operation):
         with database.session() as db:
-            user = accounts.account_from_session(db, login)
+            user = auth_sessions.account_from_session(db, login)
             if user is None:
                 return cookies.save(login, RedirectResponse("/login", status_code=302))
             try:
@@ -66,14 +66,14 @@ def register_pages(app, database, cookies):
                 # The public links and content work without the enhancement script.
                 pass
         with database.session() as db:
-            return render(request, login, name, user=accounts.account_from_session(db, login), entry=entry)
+            return render(request, login, name, user=auth_sessions.account_from_session(db, login), entry=entry)
 
     @app.api_route("/login", methods=["GET", "HEAD"], name="login_page")
     @app.api_route("/register", methods=["GET", "HEAD"], name="register_page")
     def auth_page(request: Request):
         login = cookies.open(request.cookies.get(cookies.name))
         with database.session() as db:
-            if accounts.account_from_session(db, login):
+            if auth_sessions.account_from_session(db, login):
                 return cookies.save(login, RedirectResponse("/dashboard", status_code=302))
             return render_account(request, login, "auth", mode=request.url.path.rsplit("/", 1)[1])
 

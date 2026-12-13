@@ -25,7 +25,7 @@ from axiom.ai.retrieval import RAGHelper
 from axiom.database import Database
 from axiom.models import StudySession, User
 from axiom.worker import process_once
-from http_fixture import client_for, make_app
+from http_fixture import client_for, make_app, session_cookie
 
 
 def reply(status, data, headers=None):
@@ -59,8 +59,8 @@ class ProviderCooldownTests(unittest.TestCase):
             study = StudySession(user=learner, topic="Fixture lecture", content_type="text")
             db.add(study)
             db.flush()
-            cookie = self.app.state.cookies.serializer.dumps({"user_id": learner.id, "csrf_token": "fixture"})
-            return f"/api/session/{study.sid}", {"Cookie": f"session={cookie}", "X-CSRF-Token": "fixture"}
+        cookie = session_cookie(self.app, learner.id, "fixture")
+        return f"/api/session/{study.sid}", {"Cookie": f"session={cookie}", "X-CSRF-Token": "fixture"}
 
     def test_web_quota_observation_reaches_worker_embedding_threads(self):
         path, headers = self.fixture_session()

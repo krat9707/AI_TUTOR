@@ -44,6 +44,7 @@ from scripts.postgres_fixture import temporary_postgres
 
 OWNER = {"username": "learner", "email": "learner@example.test", "password": "fixture-password"}
 SECRET = "cutover-rehearsal-signing-key"
+RECOVERY_SECRET = "recovery-rehearsal-signing-key"
 THREAD = "cutover-fixture-thread"
 SUMMARY = "The lesson **summary**."
 TUTOR_REPLY = "Try an **inverse operation**."
@@ -107,9 +108,9 @@ class CutoverRehearsal(unittest.TestCase):
         return {"AXIOM_S3_BUCKET": bucket, "AXIOM_S3_PREFIX": "private/axiom"}
 
     @contextmanager
-    def web(self, url, uploads, avatars, bucket=None):
+    def web(self, url, uploads, avatars, bucket=None, *, signing_key=SECRET):
         app = create_app({
-            "AXIOM_ENV": "development", "TESTING": False, "SECRET_KEY": SECRET,
+            "AXIOM_ENV": "development", "TESTING": False, "SECRET_KEY": signing_key,
             "DATABASE_URL": str(url), "AXIOM_TRUSTED_HOSTS": ("testserver",),
             "UPLOAD_FOLDER": str(uploads), "AVATAR_FOLDER": str(avatars),
             "AXIOM_S3_BUCKET": "", **(bucket or {}),
@@ -124,6 +125,10 @@ class CutoverRehearsal(unittest.TestCase):
 
     def session_path(self, mode):
         return f"/api/session/{self.session_ids[mode]}"
+
+    def sign_in(self, web):
+        web.cookies.clear()
+        self.payload(web.post("/api/auth/login", json={"identifier": OWNER["email"], "password": OWNER["password"]}))
 
     def upload(self, web, mode, filename, contents, *, audio=False):
         endpoint, field = ("upload_audio", "audio") if audio else ("upload_doc", "file")
@@ -184,7 +189,7 @@ class CutoverRehearsal(unittest.TestCase):
         return url
 
     def check_study_work(self, web, *, after_cutover=False):
-        web.cookies = Cookies(self.owner_cookies)
+        self.sign_in(web)
         history = web.get("/history")
         self.assertEqual(history.status_code, 200)
         payload = re.search(r'<script id="history-data" type="application/json">(.*?)</script>', history.text, re.S)
@@ -227,11 +232,12 @@ class CutoverRehearsal(unittest.TestCase):
 
         web.cookies.clear()
         self.assertEqual(web.get(pdf_url).status_code, 401)
-        self.payload(web.post("/api/auth/login", json={"identifier": OWNER["email"], "password": OWNER["password"]}))
+        self.sign_in(web)
         self.assertEqual(web.get(pdf_url, headers={"Range": "bytes=0-7"}).status_code, 206)
         return media_urls
 
     def check_ownership(self, web, media_urls, *, existing=False):
+        owner_cookies = Cookies(web.cookies)
         web.cookies.clear()
         if existing:
             self.payload(web.post("/api/auth/login", json={"identifier": "other", "password": "fixture-password"}))
@@ -243,7 +249,7 @@ class CutoverRehearsal(unittest.TestCase):
             self.assertEqual(web.get(f"{self.session_path(mode)}/data").status_code, 404)
         for url in media_urls:
             self.assertEqual(web.get(url, headers={"Range": "bytes=0-7"}).status_code, 404)
-        web.cookies = Cookies(self.owner_cookies)
+        web.cookies = owner_cookies
 
     def pg_tool(self, executable, url, *options):
         subprocess.run([executable, "--host", url.query["host"], "--port", url.query["port"],
@@ -306,6 +312,8 @@ class CutoverRehearsal(unittest.TestCase):
             self.assertEqual(copy_referenced(primary, original_media, live), {"media": 3, "staged": 0})
 
         with self.web(self.postgres, self.root / "web-cache", self.original_avatars, self.live_bucket) as web:
+            web.cookies = Cookies(self.owner_cookies)
+            self.assertEqual(web.get("/api/user/stats").status_code, 401)
             media_urls = self.check_study_work(web)
             self.check_ownership(web, media_urls)
         with self.web(database_url(None, sqlite_backup), self.original_uploads, self.original_avatars) as web:
@@ -313,8 +321,9 @@ class CutoverRehearsal(unittest.TestCase):
         print("Cutover and pre-write rollback reopened all six modes and verified owner access.", flush=True)
 
         with self.web(self.postgres, self.root / "web-cache", self.original_avatars, self.live_bucket) as web:
-            web.cookies.update(self.owner_cookies)
+            self.sign_in(web)
             self.payload(web.post(f"{self.session_path('topic')}/save_notes", json={"notes": self.new_note}))
+            pre_backup_cookies = Cookies(web.cookies)
             self.session_ids["new-audio"] = self.payload(web.post(
                 "/api/session/create", json={"topic": "Post-cutover recording", "content_type": "audio"},
             ))["sid"]
@@ -341,6 +350,11 @@ class CutoverRehearsal(unittest.TestCase):
             saved_avatars = shutil.copytree(self.original_avatars, backup_dir / "avatars")
         self.report["database_dump_bytes"] = archive.stat().st_size
 
+        with self.web(self.postgres, self.root / "web-cache", self.original_avatars, self.live_bucket) as web:
+            web.cookies = Cookies(pre_backup_cookies)
+            self.payload(web.post("/api/auth/logout"))
+            self.assertEqual(web.get("/api/user/stats").status_code, 401)
+
         recovery_url = self.postgres.set(database="axiom_recovery")
         restored = self.enterContext(closing(make_storage(self.root / "restored-web", self.recovery_bucket)))
         with self.measure("restore"):
@@ -352,7 +366,10 @@ class CutoverRehearsal(unittest.TestCase):
             self.assertEqual(copy_referenced(recovered, archive_media, restored), expected)
             restored_avatars = shutil.copytree(saved_avatars, self.root / "restored-avatars")
         with self.measure("verify_restored_workspaces"):
-            with self.web(recovery_url, self.root / "restored-web", restored_avatars, self.recovery_bucket) as web:
+            with self.web(recovery_url, self.root / "restored-web", restored_avatars, self.recovery_bucket,
+                          signing_key=RECOVERY_SECRET) as web:
+                web.cookies = Cookies(pre_backup_cookies)
+                self.assertEqual(web.get("/api/user/stats").status_code, 401)
                 media_urls = self.check_study_work(web, after_cutover=True)
                 self.check_ownership(web, media_urls, existing=True)
                 self.assertEqual(self.status(web, "audio", active_id)["status"], "running")
@@ -372,7 +389,7 @@ class CutoverRehearsal(unittest.TestCase):
             transfer_media()
         self.assertIn(f"Verified {expected['media']} media objects and 1 active job inputs.", transfer_output.getvalue())
         fallback = LocalObjectStore(fallback_dir)
-        with self.web(recovery_url, fallback_dir, restored_avatars) as web:
+        with self.web(recovery_url, fallback_dir, restored_avatars, signing_key=RECOVERY_SECRET) as web:
             self.check_study_work(web, after_cutover=True)
             with recovered.transaction() as connection:
                 connection.get(IngestionJob, active_id).lease_until = utc_now() - timedelta(seconds=1)

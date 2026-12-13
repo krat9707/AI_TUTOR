@@ -19,6 +19,7 @@ from .database import Database, database_url
 from .migrations import assert_current
 from .rate_limits import prune_expired
 from .services import jobs, youtube
+from .services.auth_sessions import prune_expired as prune_expired_auth
 from .services.audio_ingestion import TranscriptionFailed, prepare_audio
 from .services.document_ingestion import InvalidDocument, prepare_document
 from .services.errors import ServiceError
@@ -188,6 +189,10 @@ def main():
                         prune_expired(database)
                     except SQLAlchemyError:
                         log.warning("Expired budget and cooldown cleanup deferred")
+                    try:
+                        prune_expired_auth(database)
+                    except SQLAlchemyError:
+                        log.warning("Expired authentication cleanup deferred")
                     next_sweep = time.monotonic() + 60
                 if not stopping and not process_once(database, uploads, storage=storage):
                     time.sleep(1)

@@ -2,12 +2,15 @@
 import os
 import re
 import unittest
+from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
+from urllib.parse import parse_qs, urlsplit
 
 from axiom import create_app
-from axiom.models import User
+from axiom.models import AuthSession, OAuthAttempt, User, utc_now
+from axiom.services.auth_sessions import prune_expired, token_digest
 from http_fixture import client_for, make_app
 
 
@@ -19,13 +22,17 @@ class SecurityTests(unittest.TestCase):
         self.app = make_app(self, self.config)
         self.client = client_for(self, self.app)
 
-    def headers(self, page="/register"):
-        response = self.client.get(page)
+    def headers(self, page="/register", *, client=None):
+        response = (client or self.client).get(page)
         token = re.search(r'<meta name="csrf-token" content="([^\"]+)"', response.text).group(1)
         return {"X-CSRF-Token": token}
 
     def register(self):
         return self.client.post("/api/auth/register", headers=self.headers(), json={"username": "fixture", "email": "fixture@example.test", "password": "fixture-password"})
+
+    def sign_in(self, client, password="fixture-password"):
+        return client.post("/api/auth/login", headers=self.headers("/login", client=client),
+                           json={"identifier": "fixture", "password": password})
 
     def test_csrf_and_cookie_headers(self):
         data = {"username": "fixture", "email": "fixture@example.test", "password": "fixture-password"}
@@ -63,6 +70,54 @@ class SecurityTests(unittest.TestCase):
             db.delete(db.query(User).one())
         self.assertEqual(self.client.get("/api/user/stats").status_code, 401)
         self.assertIsNone(self.client.cookies.get("session"))
+
+    def test_logout_revokes_a_copied_cookie_across_replicas(self):
+        self.assertEqual(self.register().status_code, 200)
+        replica = make_app(self, self.config)
+        second = client_for(self, replica)
+        self.assertEqual(self.sign_in(second).status_code, 200)
+        independent = {"Cookie": f"session={second.cookies['session']}"}
+        csrf = self.headers("/dashboard")
+        copied = {"Cookie": f"session={self.client.cookies['session']}"}
+        self.assertEqual(second.get("/api/user/stats", headers=copied).status_code, 200)
+        self.assertEqual(self.client.post("/api/auth/logout", headers=csrf).status_code, 200)
+        self.assertEqual(second.get("/api/user/stats", headers=copied).status_code, 401)
+        self.assertEqual(second.get("/api/user/stats", headers=independent).status_code, 200)
+
+    def test_password_change_replaces_this_login_and_revokes_other_logins(self):
+        self.assertEqual(self.register().status_code, 200)
+        other = client_for(self, make_app(self, self.config))
+        self.assertEqual(self.sign_in(other).status_code, 200)
+        headers = self.headers("/profile")
+        old_cookie = self.client.cookies["session"]
+        login_state = self.app.state.cookies.open(old_cookie)
+        with self.app.state.database.session() as db:
+            row = db.query(AuthSession).filter_by(digest=token_digest(login_state["auth_token"])).one()
+            self.assertNotEqual(row.digest, login_state["auth_token"])
+        change = self.client.post("/api/auth/update_profile", headers=headers,
+                                  json={"current_password": "fixture-password", "new_password": "fixture-updated"})
+        self.assertEqual(change.status_code, 200)
+        self.assertNotEqual(self.client.cookies["session"], old_cookie)
+        self.assertEqual(self.client.get("/api/user/stats").status_code, 200)
+        self.assertEqual(other.get("/api/user/stats").status_code, 401)
+        self.assertEqual(other.get("/api/user/stats", headers={"Cookie": f"session={old_cookie}"}).status_code, 401)
+        self.assertEqual(self.client.post("/api/auth/update_profile", headers=headers,
+                                          json={"full_name": "Still signed in"}).status_code, 200)
+        self.assertEqual(self.sign_in(other).status_code, 401)
+        self.assertEqual(self.sign_in(other, "fixture-updated").status_code, 200)
+
+    def test_database_expiry_and_pruning(self):
+        self.assertEqual(self.register().status_code, 200)
+        database = self.app.state.database
+        past = utc_now() - timedelta(seconds=1)
+        future = utc_now() + timedelta(hours=1)
+        with database.transaction() as db:
+            db.query(AuthSession).one().expires_at = past
+            db.add_all([OAuthAttempt(digest="a" * 64, verifier="expired", expires_at=past),
+                        OAuthAttempt(digest="b" * 64, verifier="valid", expires_at=future)])
+        self.assertEqual(self.client.get("/api/user/stats").status_code, 401)
+        self.assertEqual(prune_expired(database, limit=1), 2)
+        self.assertEqual(prune_expired(database, limit=1), 0)
 
     def test_debug_removed_and_unknown_model_rejected(self):
         self.assertEqual(self.client.post("/api/debug", json={"msg": "fixture"}).status_code, 404)
@@ -104,3 +159,30 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/user/stats").status_code, 401)
         self.assertEqual(self.client.get(f"/auth/google/callback?code=fixture&state={state}").status_code, 302)
         self.assertEqual(post.call_count, 1)
+
+    def test_google_attempt_is_bound_to_cookie_expiry_and_single_use(self):
+        self.app.state.config.update(GOOGLE_CLIENT_ID="fixture", GOOGLE_CLIENT_SECRET="fixture")
+        start = self.client.get("/auth/google")
+        state = parse_qs(urlsplit(start.headers["Location"]).query)["state"][0]
+        original = self.client.cookies["session"]
+        self.assertNotIn("oauth_verifier", self.app.state.cookies.open(original))
+        auth_headers = {"Cookie": f"session={original}"}
+        replica = make_app(self, {**self.config, "GOOGLE_CLIENT_ID": "fixture", "GOOGLE_CLIENT_SECRET": "fixture"})
+        other = client_for(self, replica)
+        callback = "/auth/google/callback"
+        params = {"code": "fixture", "state": state}
+        identity = ("new-google", "new@example.test", "Fixture")
+        with patch("axiom.services.google_login.fetch_identity", return_value=identity) as exchange:
+            self.assertEqual(other.get(callback, params=params).headers["Location"], "/login")
+            exchange.assert_not_called()
+            self.assertEqual(other.get(callback, params=params, headers=auth_headers).headers["Location"], "/dashboard")
+            self.assertEqual(self.client.get(callback, params=params, headers=auth_headers).headers["Location"], "/login")
+            exchange.assert_called_once()
+
+            self.client.cookies.clear()
+            restart = self.client.get("/auth/google")
+            new_state = parse_qs(urlsplit(restart.headers["Location"]).query)["state"][0]
+            with self.app.state.database.transaction() as db:
+                db.get(OAuthAttempt, token_digest(new_state)).expires_at = utc_now() - timedelta(seconds=1)
+            self.assertEqual(self.client.get(callback, params={**params, "state": new_state}).headers["Location"], "/login")
+            exchange.assert_called_once()

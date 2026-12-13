@@ -16,6 +16,7 @@ from axiom.ai.assistant import StudyAssistantHandler
 from axiom.models import IngestionJob, Interaction, StudySession, User
 from axiom.services import jobs
 from axiom.worker import process_once
+from http_fixture import session_cookie
 
 
 class ASGITests(unittest.IsolatedAsyncioTestCase):
@@ -37,9 +38,8 @@ class ASGITests(unittest.IsolatedAsyncioTestCase):
         ))
 
     def credentials(self, account):
-        serializer = self.asgi.state.cookies.serializer
         token = "fixture-csrf-token"
-        signed = serializer.dumps({"user_id": account.id, "csrf_token": token})
+        signed = session_cookie(self.asgi, account.id, token)
         return {"Cookie": f"session={signed}", "X-CSRF-Token": token}
 
     async def test_health_checks_and_trusted_hosts(self):
@@ -306,27 +306,28 @@ class ASGITests(unittest.IsolatedAsyncioTestCase):
 
         serializer = self.asgi.state.cookies.serializer
 
-        def cookie(user_id):
-            return "session=" + serializer.dumps({"user_id": user_id, "_permanent": True})
-
-        owner_cookie = cookie(owner.id)
+        signed_owner = session_cookie(self.asgi, owner.id)
+        owner_cookie = "session=" + signed_owner
+        reader_cookie = "session=" + session_cookie(self.asgi, reader.id)
+        legacy_cookie = "session=" + serializer.dumps({"user_id": owner.id, "_permanent": True})
+        owner_state = serializer.loads(signed_owner)
         with patch("itsdangerous.timed.time.time", return_value=1):
-            expired = cookie(owner.id)
+            expired = "session=" + serializer.dumps(owner_state)
         data_path = f"/api/session/{study.sid}/data"
         status_path = f"/api/session/{study.sid}/ingestion/{job.id}"
         wrong_session_path = f"/api/session/{other_study.sid}/ingestion/{job.id}"
 
         for path in (data_path, status_path):
-            for signed_cookie, expected_code in ((owner_cookie, 200), (cookie(reader.id), 404),
+            for signed_cookie, expected_code in ((owner_cookie, 200), (reader_cookie, 404),
                                                  ("", 401), ("session=invalid", 401),
-                                                 (expired, 401), (cookie(999999), 401)):
+                                                 (expired, 401), (legacy_cookie, 401)):
                 with self.subTest(path=path, code=expected_code):
                     headers = {"Cookie": signed_cookie}
                     actual = await self.client.get(path, headers=headers)
                     self.assertEqual(actual.status_code, expected_code)
                     self.assertEqual(actual.headers["cache-control"], "private, no-store")
                     self.assertEqual(actual.headers["vary"], "Cookie")
-                    if signed_cookie == cookie(999999):
+                    if signed_cookie == legacy_cookie:
                         self.assertIn("Max-Age=0", actual.headers["set-cookie"])
 
             allowed = await self.client.head(path, headers={"Cookie": owner_cookie})

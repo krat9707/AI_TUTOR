@@ -34,6 +34,20 @@ class User(Base):
                                   cascade="all, delete-orphan")
 
 
+class AuthSession(Base):
+    __tablename__ = "auth_session"
+    digest = Column(String(64), primary_key=True)
+    user_id = Column(Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+
+
+class OAuthAttempt(Base):
+    __tablename__ = "oauth_attempt"
+    digest = Column(String(64), primary_key=True)
+    verifier = Column(String(128), nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+
+
 class StudySession(Base):
     __tablename__ = "study_session"
     id            = Column(Integer, primary_key=True)

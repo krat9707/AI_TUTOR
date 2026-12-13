@@ -3,10 +3,20 @@
 from fastapi.testclient import TestClient
 
 from axiom import create_app
+from axiom.services.auth_sessions import issue
 
 
 def client_for(test, app, **kwargs):
     return test.enterContext(TestClient(app, follow_redirects=False, **kwargs))
+
+
+def session_cookie(app, user_id, csrf=None):
+    state = {}
+    with app.state.database.transaction() as db:
+        issue(db, state, user_id)
+    if csrf:
+        state["csrf_token"] = csrf
+    return app.state.cookies.serializer.dumps(state)
 
 
 class CSRFClient(TestClient):

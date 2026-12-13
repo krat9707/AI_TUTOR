@@ -15,6 +15,7 @@ from io import BytesIO
 from pathlib import Path
 from threading import Event
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import httpx
@@ -33,6 +34,7 @@ from axiom.migrations.transfer import copy_sqlite
 from axiom.models import IngestionJob, Interaction, StudySession, User, utc_now
 from axiom.rate_limits import _budgets, prune_expired
 from axiom.services import history, jobs
+from axiom.services.auth_sessions import issue
 from axiom.storage import LocalObjectStore, SourceSpool
 from axiom.worker import process_once
 from scripts.postgres_fixture import temporary_postgres
@@ -206,9 +208,11 @@ class PostgresTests(unittest.TestCase):
             owner = User(username="student", email="student@example.test", password="fixture-hash")
             study = StudySession(user=owner, topic="Equations")
             session.add(study)
-        cookie = app.state.cookies.serializer.dumps({
-            "user_id": owner.id, "csrf_token": "test-token",
-        })
+            session.flush()
+            state = {}
+            issue(session, state, owner.id)
+            state["csrf_token"] = "test-token"
+        cookie = app.state.cookies.serializer.dumps(state)
         headers = {"Cookie": f"session={cookie}", "X-CSRF-Token": "test-token"}
         path = f"/api/session/{study.sid}"
         entered, release = Event(), Event()
@@ -307,7 +311,10 @@ class PostgresTests(unittest.TestCase):
             session.flush()
             credentials = []
             for study in owned:
-                token = first.state.cookies.serializer.dumps({"user_id": study.user_id, "csrf_token": "test-token"})
+                state = {}
+                issue(session, state, study.user_id)
+                state["csrf_token"] = "test-token"
+                token = first.state.cookies.serializer.dumps(state)
                 credentials.append((f"/api/session/{study.sid}", {"Cookie": f"session={token}", "X-CSRF-Token": "test-token"}))
 
         async def race():
@@ -372,6 +379,54 @@ class PostgresTests(unittest.TestCase):
             clock.return_value = literal(1_120_000)
             with cooldowns.use_provider_cooldowns(second):
                 self.assertEqual(cooldowns.shared_retry_after(key), 0)
+
+
+    def test_replicas_serialize_password_changes_and_consume_google_attempt_once(self):
+        admin = Database(self.url)
+        self.addCleanup(admin.close)
+        with admin.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+            connection.exec_driver_sql("CREATE DATABASE authentication_fixture")
+        config = {"TESTING": True, "SECRET_KEY": "authentication-fixture",
+                  "DATABASE_URL": str(self.url.set(database="authentication_fixture")),
+                  "AVATAR_FOLDER": str(self.directory / "auth-avatars"),
+                  "GOOGLE_CLIENT_ID": "fixture", "GOOGLE_CLIENT_SECRET": "fixture"}
+        first, second = [create_app({**config, "UPLOAD_FOLDER": str(self.directory / name)}) for name in ("auth-a", "auth-b")]
+        for app in (first, second):
+            self.addCleanup(app.state.database.close)
+
+        async def race():
+            async with (
+                httpx.AsyncClient(transport=httpx.ASGITransport(app=first), base_url="http://localhost") as a,
+                httpx.AsyncClient(transport=httpx.ASGITransport(app=second), base_url="http://localhost") as b,
+            ):
+                await a.get("/register")
+                state = first.state.cookies.open(a.cookies["session"])
+                credentials = {"username": "learner", "email": "learner@example.test", "password": "fixture-password"}
+                registered = await a.post("/api/auth/register", headers={"X-CSRF-Token": state["csrf_token"]}, json=credentials)
+                self.assertEqual(registered.status_code, 200)
+                await a.get("/profile")
+                cookie = a.cookies["session"]
+                state = first.state.cookies.open(cookie)
+                headers = {"Cookie": f"session={cookie}", "X-CSRF-Token": state["csrf_token"]}
+                change = {"current_password": "fixture-password", "new_password": "fixture-replacement"}
+                changes = await asyncio.gather(*(client.post("/api/auth/update_profile", headers=headers, json=change)
+                                                 for client in (a, b)))
+                self.assertEqual(sorted(response.status_code for response in changes), [200, 401])
+                self.assertEqual((await b.get("/api/user/stats", headers=headers)).status_code, 401)
+
+                a.cookies.clear()
+                start = await a.get("/auth/google")
+                state = parse_qs(urlsplit(start.headers["Location"]).query)["state"][0]
+                headers = {"Cookie": f"session={a.cookies['session']}"}
+                params = {"code": "fixture", "state": state}
+                identity = ("google-fixture", "google@example.test", "Fixture")
+                with patch("axiom.services.google_login.fetch_identity", return_value=identity) as exchange:
+                    callbacks = await asyncio.gather(*(client.get("/auth/google/callback", headers=headers, params=params)
+                                                       for client in (a, b)))
+                    self.assertEqual(sorted(response.headers["Location"] for response in callbacks), ["/dashboard", "/login"])
+                    exchange.assert_called_once()
+
+        asyncio.run(race())
 
 
 def main():

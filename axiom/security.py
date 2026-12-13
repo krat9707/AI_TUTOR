@@ -11,6 +11,7 @@ from starlette.responses import JSONResponse
 from werkzeug.sansio.utils import get_host
 
 _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+SESSION_LIFETIME_SECONDS = 12 * 60 * 60
 
 
 def csrf_token(session) -> str:
@@ -68,11 +69,10 @@ class LoginState(dict):
 
 class SessionCookies:
     name = "session"
-    lifetime = 12 * 60 * 60
+    lifetime = SESSION_LIFETIME_SECONDS
 
     def __init__(self, secret_key, *, secure):
         self.secure = secure
-        # Keep existing signed sessions valid across the web runtime cutover.
         self.serializer = URLSafeTimedSerializer(
             secret_key, salt="cookie-session",
             signer_kwargs={"key_derivation": "hmac", "digest_method": hashlib.sha1},

@@ -23,6 +23,7 @@ from axiom.ai.assistant import StudyAssistantHandler
 from axiom.ai.provider_events import enable_provider_events
 from axiom.ai.providers import get_api_key, get_model
 from axiom.models import StudySession, User
+from axiom.services.auth_sessions import issue
 
 SOURCES = {
     "pdf": "[Page 2] The Prism activity uses 350 mL of water. Keep the water at 22 °C.\n"
@@ -138,7 +139,10 @@ def run(app, model, *, synthetic, show_answers):
             db.add(study)
             db.flush()
             spaces[mode] = study.sid
-        cookie = app.state.cookies.serializer.dumps({"user_id": learner.id, "csrf_token": "quality-fixture"})
+        state = {}
+        issue(db, state, learner.id)
+        state["csrf_token"] = "quality-fixture"
+        cookie = app.state.cookies.serializer.dumps(state)
     headers = {"Cookie": f"session={cookie}", "X-CSRF-Token": "quality-fixture"}
     seen = {}
     formatter = StudyAssistantHandler.format_prompt

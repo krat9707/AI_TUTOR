@@ -2,7 +2,7 @@
 import uuid
 from pathlib import Path
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -14,18 +14,11 @@ from ..storage import write_bytes_atomically
 from .errors import ServiceError
 
 
-def lookup_account(db: Session, user_id):
-    return db.get(User, user_id) if type(user_id) is int and user_id > 0 else None
-
-
-def account_from_session(db: Session, login_state):
-    user_id = login_state.get("user_id")
-    if user_id is None:
-        return None
-    user = lookup_account(db, user_id)
-    if user is None:
-        login_state.clear()
-    return user
+def lock_account(db: Session, user_id: int) -> User | None:
+    """Serialize credential verification and session changes for this account."""
+    if db.get_bind().dialect.name == "sqlite":
+        db.execute(text("BEGIN IMMEDIATE"))
+    return db.scalar(select(User).where(User.id == user_id).with_for_update().execution_options(populate_existing=True))
 
 
 def register(db: Session, data: RegisterRequest) -> User:
@@ -84,12 +77,6 @@ def select_model(db: Session, user: User, model_id: str) -> dict:
     db.execute(update(StudySession).where(StudySession.user_id == user.id)
                .values(provider=model["provider"], model=model["model"]))
     return model
-
-
-def sign_in(login_state, user_id):
-    login_state.clear()
-    login_state["_permanent"] = True
-    login_state["user_id"] = user_id
 
 
 def save_provider_key(db: Session, user: User, data):
