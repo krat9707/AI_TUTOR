@@ -1,6 +1,6 @@
 """Axiom ASGI web application."""
 
-from contextlib import aclosing, asynccontextmanager
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 import json
 from pathlib import Path
 
@@ -8,6 +8,7 @@ from anyio import CapacityLimiter, to_thread
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, RedirectResponse, Response
+from sqlalchemy.exc import TimeoutError as DatabasePoolTimeout
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 from werkzeug.exceptions import BadRequest, HTTPException, RequestEntityTooLarge, UnsupportedMediaType
@@ -24,6 +25,7 @@ from .security import HTTPBoundary, SessionCookies, csrf_rejection
 from .services import accounts, documents, google_login as google, jobs, media_sources, sessions, uploads as source_uploads, youtube
 from .services.errors import ServiceError
 from .storage import StorageUnavailable, make_storage
+from .tutor_capacity import TutorBusy, TutorCapacity
 from .tutor_routes import TUTOR_ROUTES
 
 
@@ -80,7 +82,8 @@ def create_asgi_app(config=None):
     uploads = config["UPLOAD_FOLDER"]
     avatars = config["AVATAR_FOLDER"]
     Path(avatars).mkdir(parents=True, exist_ok=True)
-    tutor_limiter = CapacityLimiter(config["AXIOM_TUTOR_CONCURRENCY"])
+    tutor_capacity = TutorCapacity(config["AXIOM_TUTOR_CONCURRENCY"], config["AXIOM_TUTOR_QUEUE_SIZE"],
+                                   config["AXIOM_TUTOR_QUEUE_WAIT_SECONDS"])
     media_limiter = CapacityLimiter(4)
     cookies = SessionCookies(config["SECRET_KEY"], secure=production)
     database = open_database(config)
@@ -106,6 +109,7 @@ def create_asgi_app(config=None):
     app.state.storage = storage
     app.state.config = config
     app.state.cookies = cookies
+    app.state.tutor_capacity = tutor_capacity
     app.add_middleware(HTTPBoundary, hosts=config["AXIOM_TRUSTED_HOSTS"], production=production)
 
     @app.api_route("/health/live", methods=["GET", "HEAD"])
@@ -118,6 +122,11 @@ def create_asgi_app(config=None):
             return JSONResponse({"status": "ready"})
         return JSONResponse({"status": "unavailable"}, status_code=503)
 
+    @app.exception_handler(DatabasePoolTimeout)
+    async def database_busy(_request, _error):
+        error = ServiceError("The database is busy. Please retry in a moment.", 503, code="database_busy")
+        return JSONResponse(error.payload(), status_code=503, headers={"Retry-After": "1"})
+
     def session_response(payload, status_code, login_state):
         return cookies.save(login_state, JSONResponse(payload, status_code=status_code))
 
@@ -129,7 +138,7 @@ def create_asgi_app(config=None):
         return login_state, None
 
     async def session_endpoint(request: Request, operation, *args, body_loader=None, upload_sid=None, limiter=None,
-                               account_required=True):
+                               account_required=True, generates=False):
         login_state, rejection = login_boundary(request)
         if rejection is not None:
             return rejection
@@ -139,12 +148,20 @@ def create_asgi_app(config=None):
             rejected = await run_in_threadpool(check_upload_owner, login_state, upload_sid)
             if rejected is not None:
                 return rejected
-        if body_loader is None:
-            return await to_thread.run_sync(run_operation, request, operation, login_state, account_required, *args, limiter=limiter)
         try:
-            async with body_loader(request, max_body_size) as body:
-                return await to_thread.run_sync(run_operation, request, operation, login_state, account_required, *args, body,
-                                                limiter=limiter)
+            async with AsyncExitStack() as stack:
+                if body_loader is not None:
+                    body = await stack.enter_async_context(body_loader(request, max_body_size))
+                    args = (*args, body)
+                if generates:
+                    await stack.enter_async_context(tutor_capacity.reserve())
+                    limiter = tutor_capacity.threads
+                return await to_thread.run_sync(run_operation, request, operation, login_state, account_required,
+                                                *args, limiter=limiter)
+        except TutorBusy:
+            error = ServiceError("The tutor is busy. Please retry in a moment.", 503, code="tutor_busy")
+            response = JSONResponse(error.payload(), status_code=503, headers={"Retry-After": "1"})
+            return cookies.save(login_state, response)
         except HTTPException as error:
             return session_response({"ok": False, "error": error.description}, error.code, login_state)
 
@@ -426,7 +443,7 @@ def create_asgi_app(config=None):
                 return route.run(db, user, uploads, sid, tid, lambda **options: read_json(body, **options))
 
             return await session_endpoint(request, operate, body_loader=_json_body if route.body else None,
-                                          limiter=tutor_limiter if route.generates else None)
+                                          generates=route.generates)
         return handle
 
     for route in TUTOR_ROUTES:

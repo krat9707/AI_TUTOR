@@ -5,6 +5,8 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from sqlalchemy.exc import TimeoutError as DatabasePoolTimeout
+
 from .services import chat, sessions, study, youtube
 from .services.errors import ServiceError
 
@@ -45,7 +47,7 @@ class TutorRoute:
             db.rollback()
         try:
             return self.operation(ctx, *args)
-        except ServiceError:
+        except (ServiceError, DatabasePoolTimeout):
             db.rollback()
             raise
         except Exception as error:

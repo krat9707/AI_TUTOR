@@ -16,7 +16,8 @@ for name in (
 ):
     os.environ[name] = ""
 os.environ["AXIOM_ENV"] = "development"
-os.environ.update(DB_POOL_SIZE="5", DB_MAX_OVERFLOW="2", DB_POOL_TIMEOUT="15")
+os.environ.update(DB_POOL_SIZE="5", DB_MAX_OVERFLOW="2", DB_POOL_TIMEOUT="15", AXIOM_TUTOR_CONCURRENCY="8",
+                  AXIOM_TUTOR_QUEUE_SIZE="16", AXIOM_TUTOR_QUEUE_WAIT_SECONDS="5")
 
 
 def deny_network(*args, **kwargs):

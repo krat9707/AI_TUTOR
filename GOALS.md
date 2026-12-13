@@ -52,6 +52,12 @@ Ship an industry-grade AI tutor with a documented architecture, tested learner w
 - On 12 synthetic questions at both 128 and 2,048 chunks per source, recall@3 was 100% for local hybrid and the pgvector candidate, 75% for BM25, and 66.7% for vectors alone. The hybrid MRR@3 was 0.75, matching BM25. CI checks the synthetic recall improvement.
 - At 2,048 chunks per source, warm p95 was about 0.22 ms for local hybrid and 6.8 ms for exact pgvector plus PostgreSQL full-text search over a local socket on PostgreSQL 18.6 and pgvector 0.8.7. Both SQL rankings were scoped by tenant, source, revision, and model. Keep local hybrid active while staging evaluates real embedding and tutor answer quality, provider spend, and concurrent latency on representative study material.
 
+## Capacity and overload evidence
+
+- The web process bounds active generation, queue length, and queue wait independently of ordinary study requests. Full and expired tutor queues and exhausted database pools return retryable HTTP 503 responses. PostgreSQL integration tests cover database exhaustion during publication and verify that a learner's saved notes survive.
+- The 64-learner rehearsal held 6 active tutor calls and 12 queued, returned 46 retry responses, and accepted a retry after draining. Four ingestion consumers completed all 64 uploads on their first attempt, at about 114 uploads per second while draining. With an 80 ms simulated provider delay, p95 was about 181 ms for study reads, 117 ms for note saves, and 834 ms for upload completion. Peak database usage reached 8 web connections and 4 worker connections. CI runs the 24-learner variant.
+- This baseline uses in-process HTTP, local PostgreSQL, and synthetic text uploads. Staging still needs throughput and latency measurements with ingress, hosted storage, real providers, and representative source sizes before setting production SLOs.
+
 ## Working agreement
 
 - Work through coherent checkpoints on `axiom-release-readiness`. Group related changes and verify the outcome before committing. The owner authorizes local commits without a separate approval request.

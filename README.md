@@ -71,7 +71,7 @@ poetry run uvicorn axiom.asgi:create_asgi_app --factory --host 127.0.0.1 --port 
 
 FastAPI handles the web application, including pages, static assets, Google sign-in, and protected media. The signing key and session format carry over across the runtime cutover. For PostgreSQL, use `poetry install -E postgres`.
 
-`AXIOM_TUTOR_CONCURRENCY` controls concurrent native generation requests per ASGI process. Its default is 8. Tutor requests return their database connection before calling providers. Generated writes reacquire a connection and check that the source revision is still current.
+Each ASGI process runs up to 8 concurrent generation requests by default (`AXIOM_TUTOR_CONCURRENCY`). Up to 16 additional requests can wait for a slot (`AXIOM_TUTOR_QUEUE_SIZE`) for at most 5 seconds (`AXIOM_TUTOR_QUEUE_WAIT_SECONDS`). Set the queue size to `0` for immediate rejection when all generation slots are busy. A full or expired queue returns HTTP `503`, error code `tutor_busy`, and `Retry-After: 1`. Study API requests that time out acquiring a database connection return `503` with `database_busy`. Tutor requests return their database connection before calling providers, and generated writes reacquire a connection and check the source revision before publishing. [HTTP 503 and Retry-After](https://www.rfc-editor.org/rfc/rfc9110.html#name-503-service-unavailable)
 
 ## Dashboard and History
 
@@ -124,6 +124,16 @@ Local development defaults to `AXIOM_ENV=development`. Production must explicitl
 PostgreSQL uses the `postgresql+psycopg://` dialect. Install the locked driver with `poetry install -E postgres`. Production requires PostgreSQL with `sslmode=verify-full`, in addition to the HTTP security configuration. Set `DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, and `DB_POOL_TIMEOUT` to size the per-process connection pool. Budget connections across web and worker processes.
 
 With `initdb` and `pg_ctl` on your PATH, run `poetry run python scripts/test_postgres.py` to rehearse the transfer on a disposable local cluster. The rehearsal checks schema upgrades, transfer rollback, saved content, and new records after migration. It also checks PostgreSQL concurrency during generation.
+
+### Capacity rehearsal
+
+CI drives a synthetic tutor burst, study reads, note saves, and text uploads against the ASGI app and disposable PostgreSQL. It checks that excess tutor requests get a retry response, database connections return after pressure, and independent workers drain the durable queue. The report includes p50 and p95 latency, queue depth, upload throughput while draining, and peak database connections. It uses in-process HTTP and a deterministic provider delay.
+
+```sh
+poetry run python scripts/rehearse_capacity.py
+poetry run python scripts/rehearse_capacity.py --learners 64 --active 6 --waiting 12 \
+  --workers 4 --db-pool 8 --provider-ms 80
+```
 
 ### Migration rehearsal and source jobs
 

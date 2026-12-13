@@ -57,6 +57,11 @@ jobs:
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
           poetry run python scripts/test_postgres.py
 
+      - name: Rehearse tutor overload, database recovery, and concurrent ingestion
+        run: |
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          poetry run python scripts/rehearse_capacity.py
+
       - name: Rehearse database and media cutover and recovery
         run: |
           export PATH="/usr/lib/postgresql/16/bin:$PATH"

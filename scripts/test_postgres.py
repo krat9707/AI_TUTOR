@@ -262,6 +262,25 @@ class PostgresTests(unittest.TestCase):
                                          ("", "Student's own notes", 1))
                         self.assertEqual(session.scalars(select(Interaction.kind)).all(), ["notes"])
 
+                    entered.clear()
+                    release.clear()
+                    app.state.tutor_capacity.wait_seconds = 0.05
+                    notes = asyncio.create_task(client.post(f"{path}/notes"))
+                    try:
+                        self.assertTrue(await asyncio.to_thread(entered.wait, 3))
+                        waiting = await client.post(f"{path}/summarize")
+                        self.assertEqual((waiting.status_code, waiting.json()["error_code"], waiting.headers["Retry-After"]),
+                                         (503, "tutor_busy", "1"))
+                        # Even after the provider returns, publication must handle a busy pool.
+                        with database.engine.connect():
+                            release.set()
+                            publication = await notes
+                        self.assertEqual((publication.status_code, publication.json()["error_code"],
+                                          publication.headers["Retry-After"]), (503, "database_busy", "1"))
+                    finally:
+                        release.set()
+                    self.assertEqual((await client.get(f"{path}/data")).json()["notes"], "Student's own notes")
+
         asyncio.run(overlap_requests())
 
 
