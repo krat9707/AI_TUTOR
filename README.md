@@ -113,6 +113,18 @@ poetry run python scripts/evaluate_retrieval.py --check
 
 Add `--pgvector` for a comparison against PostgreSQL full-text search and exact vector search in a disposable cluster. Install `poetry install -E postgres`, place `initdb` and `pg_ctl` on `PATH`, and make pgvector available to that PostgreSQL installation. With PostgreSQL 18 or later, `--extension-dir` can point to a separate directory containing the `extension/` subdirectory. `--chunks-per-source` controls corpus size. Axiom uses local hybrid ranking in the application. [pgvector hybrid search](https://github.com/pgvector/pgvector#hybrid-search) · [PostgreSQL extension search paths](https://www.postgresql.org/docs/18/extend-pgxs.html)
 
+### Provider cooldowns
+
+The web app and ingestion worker share observed provider cooldowns through the database. Cloudflare error `3036` pauses Workers AI for the configured account until midnight UTC. A temporary capacity error leaves the next Cloudflare request eligible. Voyage cooldowns are separate for each credential, endpoint, and model. A Voyage `429` uses `Retry-After` in seconds or HTTP-date format, defaults to 60 seconds for a missing or invalid value, and caps the recorded wait at seven days. [Cloudflare Workers AI errors](https://developers.cloudflare.com/workers-ai/platform/errors/) · [Cloudflare reset time](https://developers.cloudflare.com/workers-ai/platform/pricing/) · [Voyage rate limits](https://docs.voyageai.com/docs/rate-limits) · [HTTP Retry-After](https://www.rfc-editor.org/rfc/rfc9110.html#name-retry-after)
+
+Inspect the shared cooldowns for the configured account and models from a shell with the app's database and provider configuration.
+
+```sh
+poetry run python -m axiom.worker --provider-status
+```
+
+The command reads the database without contacting provider endpoints. A wait of `0` means there is no active recorded cooldown for that configured scope, and `null` means it is unconfigured. Health and spend still come from the providers' dashboards. Expired cooldowns use the same cleanup as the request budgets in schema version 6.
+
 ### HTTP security configuration
 
 Local development defaults to `AXIOM_ENV=development`. Production must explicitly set `AXIOM_ENV=production`, a strong stable `SECRET_KEY`, comma-separated exact `AXIOM_TRUSTED_HOSTS` and HTTPS ingress. If Google sign-in is enabled, specify the registered trusted HTTPS `GOOGLE_REDIRECT_URI`. State-changing browser API requests send the page's `X-CSRF-Token` to the same origin. Reload a page after authentication changes to obtain its new token. The controls are preliminary. See the [release gates](GOALS.md) for remaining work.
@@ -137,7 +149,7 @@ The application uses the client address from ASGI, with IPv4 per address and IPv
 
 `DATABASE_URL` defaults to the local `instance/axiom.db` SQLite database. Schema upgrades are explicit, versioned, and transactional; starting the web application does not mutate the schema. Use `poetry run python -m axiom.migrations status` to check it. The initial revision adopts compatible existing SQLite schemas without deleting rows; an inconsistent or unrecognized legacy schema is rejected instead of silently repaired. Back up the SQLite database and its uploads before upgrading.
 
-Run `poetry run python -m axiom.migrations upgrade` before restarting the web and worker on this release. Schema version 6 adds the short-lived request budget table. SQLite-to-PostgreSQL transfer continues to copy the learner records and ingestion jobs, and the new database starts with fresh request budgets.
+For an older schema, run `poetry run python -m axiom.migrations upgrade` before restarting the web and worker. Schema version 6 introduced the short-lived request budget table. SQLite-to-PostgreSQL transfer copies learner records and ingestion jobs, and the new database starts with fresh request budgets and provider cooldowns.
 
 PostgreSQL uses the `postgresql+psycopg://` dialect. Install the locked driver with `poetry install -E postgres`. Production requires PostgreSQL with `sslmode=verify-full`, in addition to the HTTP security configuration. Set `DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, and `DB_POOL_TIMEOUT` to size the per-process connection pool. Budget connections across web and worker processes.
 

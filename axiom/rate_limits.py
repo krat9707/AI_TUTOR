@@ -5,14 +5,10 @@ import ipaddress
 from dataclasses import dataclass
 from math import ceil
 
-from sqlalchemy import BigInteger, Column, MetaData, String, Table, case, cast, delete, extract, func, select
-from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy import case, delete, select
 
+from .expiring_state import clock_ms as _clock_ms, entries as _budgets, insert_entry
 from .services.errors import ServiceError
-
-_budgets = Table("request_budget", MetaData(), Column("key", String(64), primary_key=True),
-                 Column("next_at_ms", BigInteger, nullable=False))
 
 
 class RateLimited(ServiceError):
@@ -47,14 +43,6 @@ def client_network(host: str | None) -> str:
     return str(address)
 
 
-def _clock_ms(dialect):
-    if dialect == "postgresql":
-        epoch_ms = func.floor(extract("epoch", func.statement_timestamp()) * 1000)
-    else:
-        epoch_ms = func.round((func.julianday("now") - 2440587.5) * 86400000)
-    return cast(epoch_ms, BigInteger)
-
-
 class RequestRateLimits:
     def __init__(self, config):
         secret = config["SECRET_KEY"]
@@ -77,8 +65,7 @@ class RequestRateLimits:
         allowed_through = now + (budget.burst - 1) * interval
         next_at = _budgets.c.next_at_ms
         # One upsert per reservation. A denied conflict leaves the bucket unchanged.
-        insert = pg_insert if dialect == "postgresql" else sqlite_insert
-        query = insert(_budgets).values(key=key, next_at_ms=now + interval).on_conflict_do_update(
+        query = insert_entry(dialect, key, now + interval).on_conflict_do_update(
             index_elements=[_budgets.c.key], set_={"next_at_ms": case((next_at > now, next_at), else_=now) + interval},
             where=next_at <= allowed_through,
         ).returning(next_at)
@@ -90,7 +77,7 @@ class RequestRateLimits:
 
 
 def prune_expired(database, limit=500):
-    """Remove a bounded batch of fully replenished buckets."""
+    """Remove a bounded batch of expired budgets and provider cooldowns."""
     with database.transaction() as db:
         dialect = db.get_bind().dialect.name
         expired = _budgets.c.next_at_ms <= _clock_ms(dialect)

@@ -9,9 +9,14 @@ from threading import Lock
 
 import requests
 
+from . import cooldowns
+
 log = logging.getLogger(__name__)
+EMBED_URL = "https://api.voyageai.com/v1/embeddings"
+RERANK_URL = "https://api.voyageai.com/v1/rerank"
+MAX_RETRY_SECONDS = 7 * 86400
 _rate_limit_lock = Lock()
-_rate_limited_until: dict[tuple[str, str], float] = {}
+_rate_limited_until: dict[str, float] = {}
 
 
 def get_api_key() -> str:
@@ -22,21 +27,33 @@ def _retry_after(value: str) -> float:
     if not value:
         return 60
     try:
-        return max(1, int(value))
+        delay = int(value)
     except ValueError:
         try:
             deadline = parsedate_to_datetime(value)
-            return max(1, (deadline - datetime.now(timezone.utc)).total_seconds())
+            delay = (deadline - datetime.now(timezone.utc)).total_seconds()
         except (TypeError, ValueError, OverflowError):
             return 60
+    return min(MAX_RETRY_SECONDS, max(1, delay))
+
+
+def cooldown_key(url: str, api_key: str, model: str) -> str:
+    return cooldowns.provider_key("voyage", url, api_key, model)
+
+
+def is_rate_limited(key: str) -> bool:
+    with _rate_limit_lock:
+        if _rate_limited_until.get(key, 0) > time.monotonic():
+            return True
+        _rate_limited_until.pop(key, None)
+    return bool(cooldowns.shared_retry_after(key))
 
 
 def post(url: str, api_key: str, payload: dict, *, timeout: int) -> dict | None:
     model = payload["model"]
-    key = (api_key, model)
-    with _rate_limit_lock:
-        if _rate_limited_until.get(key, 0) > time.monotonic():
-            return None
+    key = cooldown_key(url, api_key, model)
+    if is_rate_limited(key):
+        return None
 
     response = requests.post(url, headers={"Authorization": f"Bearer {api_key}"},
                              json=payload, timeout=timeout)
@@ -48,6 +65,7 @@ def post(url: str, api_key: str, payload: dict, *, timeout: int) -> dict | None:
             _rate_limited_until[key] = max(previous_until, now + delay)
             if previous_until <= now:
                 log.warning("Voyage rate-limited %s (429). Using fallback for at least %.0f seconds.", model, delay)
+        cooldowns.record(key, wait_ms=int(delay * 1000))
         return None
     response.raise_for_status()
     return response.json()

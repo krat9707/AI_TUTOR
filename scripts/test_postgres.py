@@ -9,6 +9,7 @@ import os
 import socket
 import sys
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from io import BytesIO
 from pathlib import Path
@@ -24,6 +25,7 @@ from werkzeug.security import generate_password_hash
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from axiom import create_app
+from axiom.ai import cooldowns
 from axiom.ai.assistant import StudyAssistantHandler
 from axiom.database import Database, database_url
 from axiom.migrations import LATEST_VERSION, schema_version, upgrade_database
@@ -340,6 +342,36 @@ class PostgresTests(unittest.TestCase):
                 lock_holder.execute(select(_budgets).order_by(_budgets.c.next_at_ms).limit(1).with_for_update())
                 self.assertEqual(prune_expired(second.state.database), 1)
             self.assertEqual(prune_expired(database), 1)
+
+    def test_provider_deadline_is_shared_and_concurrent_shorter_reports_cannot_replace_it(self):
+        admin = Database(self.url)
+        self.addCleanup(admin.close)
+        with admin.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+            connection.exec_driver_sql("CREATE DATABASE provider_cooldown_fixture")
+        url = self.url.set(database="provider_cooldown_fixture")
+        first = Database(url)
+        second = Database(url)
+        self.addCleanup(first.close)
+        self.addCleanup(second.close)
+        upgrade_database(first.engine)
+        key = cooldowns.provider_key("fixture", "embedding-account")
+
+        def record(database, delay):
+            with cooldowns.use_provider_cooldowns(database):
+                cooldowns.record(key, wait_ms=delay)
+
+        with patch("axiom.ai.cooldowns.clock_ms", return_value=literal(1_000_000)) as clock:
+            with ThreadPoolExecutor(max_workers=2) as threads:
+                longer = threads.submit(record, first, 120_000)
+                shorter = threads.submit(record, second, 15_000)
+                longer.result(timeout=5)
+                shorter.result(timeout=5)
+            record(second, 10_000)
+            self.assertEqual(cooldowns.retry_after(second, key), 120)
+            self.assertEqual(cooldowns.retry_after(second, cooldowns.provider_key("fixture", "rerank-account")), 0)
+            clock.return_value = literal(1_120_000)
+            with cooldowns.use_provider_cooldowns(second):
+                self.assertEqual(cooldowns.shared_retry_after(key), 0)
 
 
 def main():

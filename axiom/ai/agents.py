@@ -7,6 +7,7 @@ from typing import Any, List
 
 import yaml
 
+from . import cloudflare
 from .providers import DEFAULT_MODEL_NAME, get_api_key, get_base_url
 
 
@@ -89,20 +90,27 @@ class StudyAgents:
 
     def _direct_chat(self, system_prompt: str, user_prompt: str, temperature: float = 0.7) -> str:
         """Bypass agno entirely — call API directly with role:system, not role:developer."""
-        from openai import OpenAI
+        from openai import OpenAI, RateLimitError
         api_key  = get_api_key(self.provider)
         base_url = get_base_url(self.provider)
-        if self.provider == "cloudflare" and not (base_url and api_key):
-            raise ValueError("Configure the Cloudflare account ID and Workers AI API token.")
+        if self.provider == "cloudflare":
+            if not (base_url and api_key):
+                raise ValueError("Configure the Cloudflare account ID and Workers AI API token.")
+            cloudflare.check_daily_quota()
         client   = OpenAI(api_key=api_key, base_url=base_url)
-        resp = client.chat.completions.create(
-            model=self.model_name,
-            temperature=temperature,
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user",   "content": user_prompt},
-            ],
-        )
+        try:
+            resp = client.chat.completions.create(
+                model=self.model_name,
+                temperature=temperature,
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user",   "content": user_prompt},
+                ],
+            )
+        except RateLimitError as error:
+            if self.provider == "cloudflare":
+                cloudflare.observe_quota(error.response)
+            raise
         return resp.choices[0].message.content or ""
 
     def _make_agent(self, system_prompt: str, temperature: float = 0.7, use_search: bool = False) -> tuple[Any, str]:

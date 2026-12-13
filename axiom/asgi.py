@@ -16,6 +16,7 @@ from werkzeug.http import parse_options_header
 from starlette.staticfiles import StaticFiles
 
 from .config import ROOT, open_database, settings
+from .ai.cooldowns import use_provider_cooldowns
 from .ai.providers import available_models, get_doc_models
 from .health import database_ready
 from .media_response import media_response
@@ -186,7 +187,7 @@ def create_asgi_app(config=None):
 
     def run_operation(request, operation, login_state, account_required, *args):
         try:
-            with database.session() as db:
+            with database.session() as db, use_provider_cooldowns(database):
                 actor = accounts.account_from_session(db, login_state) if account_required else login_state
                 if actor is None:
                     return session_response({"error": "Not authenticated"}, 401, login_state)

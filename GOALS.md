@@ -65,6 +65,11 @@ Ship an industry-grade AI tutor with a documented architecture, tested learner w
 - The 64-learner capacity rehearsal still completed every synthetic upload on its first attempt, with about 167 ms study-read p95 and 838 ms upload-completion p95 after adding the budget checks.
 - Schema version 6 adds the budget table. Validate live proxy address attribution, limits for shared networks, and provider spend under the staging workload before setting launch budgets.
 
+## Provider failover evidence
+
+- Cloudflare's account quota and Voyage's per-credential, endpoint, and model cooldowns are shared across application and worker processes through schema version 6. Cloudflare stays first for retrieval and resumes after the UTC reset. Voyage honors `Retry-After`, and BM25 remains available when both embedding providers are cooling down.
+- Synthetic tests covered a web observation reaching an independent ingestion worker, Cloudflare chat quota reports, transient Cloudflare capacity, and overlapping PostgreSQL cooldown writes. `python -m axiom.worker --provider-status` reads shared cooldowns without provider calls or credentials in its output. Live provider response behavior and spend remain staging checks.
+
 ## Working agreement
 
 - Work through coherent checkpoints on `axiom-release-readiness`. Group related changes and verify the outcome before committing. The owner authorizes local commits without a separate approval request.

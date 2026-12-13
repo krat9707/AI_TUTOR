@@ -5,7 +5,7 @@ import re
 import sqlite3
 import unittest
 from contextlib import closing
-from datetime import date
+from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -416,14 +416,14 @@ class StudyWorkflowTests(unittest.TestCase):
              patch("axiom.ai.cloudflare._exhausted_days", {}), \
              patch("axiom.ai.cloudflare.datetime") as clock, \
              patch("axiom.ai.cloudflare.requests.post") as request:
-            clock.now.return_value.date.return_value = date(2026, 12, 6)
+            clock.now.return_value = datetime(2026, 12, 6, tzinfo=timezone.utc)
             request.side_effect = [quota, request.return_value, request.return_value]
             self.assertIsNone(embed_query("question", "workers", CLOUDFLARE_MODEL))
             request.return_value.json.return_value = {"data": [{"index": 1}]}
             self.assertEqual(rerank("question", ["First", "Second"], 1), ["Second"])
             self.assertEqual(request.call_args.args[0], "https://api.voyageai.com/v1/rerank")
 
-            clock.now.return_value.date.return_value = date(2026, 12, 7)
+            clock.now.return_value = datetime(2026, 12, 7, tzinfo=timezone.utc)
             request.return_value.json.return_value = {"data": [{"index": 0, "embedding": vector}]}
             np.testing.assert_array_equal(embed_query("question", "workers", CLOUDFLARE_MODEL), vector)
             self.assertIn("/ai/v1/embeddings", request.call_args.args[0])

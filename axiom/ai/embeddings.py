@@ -3,6 +3,7 @@
 import logging
 import os
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 
 import numpy as np
 import requests
@@ -10,12 +11,16 @@ import requests
 from . import cloudflare, voyage
 
 log = logging.getLogger(__name__)
-_EMBED_URL = "https://api.voyageai.com/v1/embeddings"
 EMBED_MODEL = "voyage-4-lite"
 VOYAGE_MODELS = {EMBED_MODEL, "voyage-4", "voyage-4-large", "voyage-code-4"}
 CLOUDFLARE_MODEL = "@cf/baai/bge-m3"
 BATCH_SIZE = 128
 DIMENSIONS = 1024
+
+
+def voyage_embedding_model() -> str:
+    model = os.getenv("VOYAGE_EMBED_MODEL", "").strip()
+    return model if model in VOYAGE_MODELS else EMBED_MODEL
 
 
 def embedding_models(*, include_rate_limited: bool = False) -> dict[str, str]:
@@ -25,8 +30,9 @@ def embedding_models(*, include_rate_limited: bool = False) -> dict[str, str]:
     if token and (include_rate_limited or not cloudflare.daily_limit_reached()):
         models[CLOUDFLARE_MODEL] = token
     if key := voyage.get_api_key():
-        model = os.getenv("VOYAGE_EMBED_MODEL", "").strip()
-        models[model if model in VOYAGE_MODELS else EMBED_MODEL] = key
+        model = voyage_embedding_model()
+        if include_rate_limited or not voyage.is_rate_limited(voyage.cooldown_key(voyage.EMBED_URL, key, model)):
+            models[model] = key
     return models
 
 
@@ -35,7 +41,7 @@ def _embed_batch(texts: list[str], api_key: str, input_type: str, model: str) ->
         if model == CLOUDFLARE_MODEL:
             data = cloudflare.post("v1/embeddings", {"model": model, "input": texts})["data"]
         else:
-            result = voyage.post(_EMBED_URL, api_key, {
+            result = voyage.post(voyage.EMBED_URL, api_key, {
                 "model": model, "input": texts, "input_type": input_type,
                 "output_dimension": DIMENSIONS,
             }, timeout=20)
@@ -62,7 +68,7 @@ def embed_chunks(texts: list[str], api_key: str, model: str = EMBED_MODEL) -> np
 
     batches = [texts[i:i + BATCH_SIZE] for i in range(0, len(texts), BATCH_SIZE)]
     with ThreadPoolExecutor() as pool:
-        futures = [pool.submit(_embed_batch, batch, api_key, "document", model) for batch in batches]
+        futures = [pool.submit(copy_context().run, _embed_batch, batch, api_key, "document", model) for batch in batches]
         vectors = []
         for future in futures:
             batch_vectors = future.result()

@@ -12,6 +12,8 @@ from pathlib import Path
 from dotenv import load_dotenv
 from sqlalchemy.exc import SQLAlchemyError
 
+from .ai.cooldowns import use_provider_cooldowns
+from .ai.provider_status import provider_status
 from .database import Database, database_url
 from .migrations import assert_current
 from .rate_limits import prune_expired
@@ -52,6 +54,7 @@ def process_once(database: Database, upload_dir: str, job_id: str | None = None,
     try:
         try:
             with ExitStack() as stack:
+                stack.enter_context(use_provider_cooldowns(database))
                 try:
                     source = stack.enter_context(spool.verified_file(work.job_id, work.digest, work.size))
                 except (FileNotFoundError, ValueError):
@@ -136,6 +139,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--once", action="store_true", help="Process at most one available job")
     mode.add_argument("--queue-status", action="store_true", help="Print aggregate queue status as JSON without processing jobs")
+    mode.add_argument("--provider-status", action="store_true", help="Print shared provider cooldowns without calling providers")
     args = parser.parse_args()
     load_dotenv()
     root = Path(__file__).resolve().parent.parent
@@ -151,6 +155,9 @@ def main():
         assert_current(database.engine)
         if args.queue_status:
             print(json.dumps(jobs.queue_status(database)))
+            return
+        if args.provider_status:
+            print(json.dumps(provider_status(database)))
             return
         Path(uploads).mkdir(parents=True, exist_ok=True)
         storage = make_storage(uploads, storage_options())
@@ -177,7 +184,7 @@ def main():
                     try:
                         prune_expired(database)
                     except SQLAlchemyError:
-                        log.warning("Request budget cleanup deferred")
+                        log.warning("Expired budget and cooldown cleanup deferred")
                     next_sweep = time.monotonic() + 60
                 if not stopping and not process_once(database, uploads, storage=storage):
                     time.sleep(1)

@@ -10,6 +10,11 @@ from . import cloudflare, voyage
 log = logging.getLogger(__name__)
 
 
+def voyage_rerank_model() -> str:
+    model = os.getenv("VOYAGE_RERANK_MODEL", "").strip()
+    return model if model in {"rerank-3", "rerank-3-lite"} else "rerank-3-lite"
+
+
 def _select(candidates: list[str], indices: list[int], count: int) -> list[str]:
     if len(indices) != count or len(set(indices)) != count or any(
         type(index) is not int or not 0 <= index < len(candidates) for index in indices
@@ -34,12 +39,9 @@ def rerank(query: str, candidates: list[str], k: int) -> list[str] | None:
             log.warning("Workers AI reranking failed: %s", exc)
 
     if key := voyage.get_api_key():
-        model = os.getenv("VOYAGE_RERANK_MODEL", "").strip()
-        if model not in {"rerank-3", "rerank-3-lite"}:
-            model = "rerank-3-lite"
         try:
-            result = voyage.post("https://api.voyageai.com/v1/rerank", key, {
-                "model": model, "query": query, "documents": candidates,
+            result = voyage.post(voyage.RERANK_URL, key, {
+                "model": voyage_rerank_model(), "query": query, "documents": candidates,
                 "top_k": count, "return_documents": False, "truncation": True,
             }, timeout=8)
             if result is not None:
