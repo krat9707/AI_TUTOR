@@ -244,6 +244,8 @@ By default, both processes use the same `AXIOM_UPLOAD_DIR`, which defaults to `u
 2. Configure `AXIOM_S3_BUCKET`, `AXIOM_S3_PREFIX`, and `AWS_DEFAULT_REGION` on both. Set `AXIOM_S3_ENDPOINT_URL` for a compatible service with a custom endpoint. Give each deployment its own prefix.
 3. Use workload credentials with object read, write, and delete access under that prefix and bucket listing scoped to the prefix. Keep the bucket private. Axiom authorizes PDF and audio requests before streaming them through its existing media URLs. [S3 permissions](https://docs.aws.amazon.com/service-authorization/latest/reference/list_s3.html) · [S3 Block Public Access](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html)
 
+Before switching to an S3-compatible provider, verify that `PutObject` with `If-None-Match: *` succeeds on a new key and rejects a second write to that key. Backblaze B2 returned HTTP 501 for this operation in staging. On a single host, use a private persistent upload directory mounted into the web and worker containers and clear `AXIOM_S3_BUCKET` on both to use local storage. [S3 conditional writes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html)
+
 For a local-to-bucket cutover, pause web writes and stop workers before copying. With the current database and destination bucket configured, run:
 
 ```sh

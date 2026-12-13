@@ -68,6 +68,16 @@ class SharedStorageTests(unittest.TestCase):
         self.assertTrue(process_once(self.worker, str(self.worker_dir), job_id, storage=self.worker_storage))
         return self.web.get(f"{self.route}/ingestion/{job_id}").json()
 
+    def test_closed_storage_connection_returns_retryable_upload_error(self):
+        from botocore.exceptions import ConnectionClosedError
+
+        error = ConnectionClosedError(endpoint_url="https://storage.example.test", response=None)
+        with patch.object(self.app.state.storage.client, "put_object", side_effect=error):
+            response = self.web.post(f"{self.route}/upload_doc", files={"file": ("lesson.txt", b"Fixture content.")},
+                                     headers={"Prefer": "respond-async"})
+        self.assertEqual(response.status_code, 503)
+        self.assertNotIn("storage.example.test", response.text)
+
     def test_web_worker_and_reader_share_private_media_across_directories(self):
         pdf = b"%PDF-1.7\nsynthetic handout"
         job_id = self.upload("lesson.pdf", pdf)

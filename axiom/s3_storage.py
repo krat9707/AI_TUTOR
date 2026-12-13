@@ -49,7 +49,8 @@ class S3ObjectStore:
         try:
             return method(**kwargs)
         except self._client_errors as error:
-            code = getattr(error, "response", {}).get("Error", {}).get("Code")
+            response = getattr(error, "response", None) or {}
+            code = response.get("Error", {}).get("Code")
             if code in {"404", "NotFound", "NoSuchKey"}:
                 raise FileNotFoundError(kwargs.get("Key", "")) from None
             if code in {"412", "PreconditionFailed"} and kwargs.get("IfNoneMatch") == "*":
