@@ -51,8 +51,7 @@ def submit_youtube(database, db, study, uploads, data, *, storage):
     return _enqueue_youtube(database, db, study, uploads, video_id, storage)
 
 
-def retry_youtube(database, db, user_id, sid, job_id, uploads, *, storage):
-    job = jobs.get_owned_job(db, user_id, sid, job_id)
+def retry_youtube(database, db, job, uploads, *, storage):
     if job.status != "failed" or jobs.source_kind(job.input_name) != "youtube":
         raise ServiceError("This import is unavailable for retry.", 409)
     study = db.get(StudySession, job.session_id)

@@ -27,7 +27,7 @@ class TutorRoute:
     def path(self):
         return f"/api/session/{{sid}}/{self.suffix}"
 
-    def run(self, db, user, uploads, sid, tid, read_json):
+    def run(self, db, user, uploads, sid, tid, read_json, admit):
         if tid is not None and not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", tid):
             raise ServiceError("Invalid thread identifier")
         session = sessions.get_owned(db, user.id, sid)
@@ -45,6 +45,7 @@ class TutorRoute:
             db.expunge(session)
             db.expunge(user)
             db.rollback()
+            admit(db, user.id)
         try:
             return self.operation(ctx, *args)
         except (ServiceError, DatabasePoolTimeout):

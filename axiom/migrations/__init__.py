@@ -5,9 +5,11 @@ from pathlib import Path
 from sqlalchemy import CheckConstraint, Column, Integer, MetaData, Table, inspect, select, text
 from sqlalchemy.engine import Engine
 
-from . import v0001_baseline, v0002_lookup_indexes, v0003_ingestion_jobs, v0004_thread_ids, v0005_ingestion_title
+from . import (v0001_baseline, v0002_lookup_indexes, v0003_ingestion_jobs, v0004_thread_ids,
+               v0005_ingestion_title, v0006_request_budgets)
 
-_REVISIONS = (v0001_baseline, v0002_lookup_indexes, v0003_ingestion_jobs, v0004_thread_ids, v0005_ingestion_title)
+_REVISIONS = (v0001_baseline, v0002_lookup_indexes, v0003_ingestion_jobs, v0004_thread_ids,
+              v0005_ingestion_title, v0006_request_budgets)
 LATEST_VERSION = len(_REVISIONS)
 _metadata = MetaData()
 _version = Table("axiom_schema_version", _metadata,

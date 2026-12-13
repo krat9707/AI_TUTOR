@@ -21,6 +21,7 @@ from .health import database_ready
 from .media_response import media_response
 from .schemas import LoginRequest, ModelRequest, NotesRequest, ProfileRequest, RegisterRequest, SessionCreateRequest, validate_payload
 from .pages import register_pages
+from .rate_limits import RateLimited, RequestRateLimits, client_network
 from .security import HTTPBoundary, SessionCookies, csrf_rejection
 from .services import accounts, documents, google_login as google, jobs, media_sources, sessions, uploads as source_uploads, youtube
 from .services.errors import ServiceError
@@ -84,6 +85,7 @@ def create_asgi_app(config=None):
     Path(avatars).mkdir(parents=True, exist_ok=True)
     tutor_capacity = TutorCapacity(config["AXIOM_TUTOR_CONCURRENCY"], config["AXIOM_TUTOR_QUEUE_SIZE"],
                                    config["AXIOM_TUTOR_QUEUE_WAIT_SECONDS"])
+    limits = RequestRateLimits(config)
     media_limiter = CapacityLimiter(4)
     cookies = SessionCookies(config["SECRET_KEY"], secure=production)
     database = open_database(config)
@@ -126,6 +128,10 @@ def create_asgi_app(config=None):
     async def database_busy(_request, _error):
         error = ServiceError("The database is busy. Please retry in a moment.", 503, code="database_busy")
         return JSONResponse(error.payload(), status_code=503, headers={"Retry-After": "1"})
+
+    @app.exception_handler(RateLimited)
+    async def rate_limited(_request, error):
+        return JSONResponse(error.payload(), status_code=error.status, headers={"Retry-After": str(error.retry_after)})
 
     def session_response(payload, status_code, login_state):
         return cookies.save(login_state, JSONResponse(payload, status_code=status_code))
@@ -175,6 +181,7 @@ def create_asgi_app(config=None):
                 sessions.get_owned(db, account.id, sid)
             except ServiceError as error:
                 return session_response(error.payload(), error.status, login_state)
+            limits.take(db, limits.source, account.id)
         return None
 
     def run_operation(request, operation, login_state, account_required, *args):
@@ -189,6 +196,8 @@ def create_asgi_app(config=None):
                 return cookies.save(login_state, response)
             if isinstance(payload, media_sources.StoredMedia):
                 return cookies.save(login_state, media_response(request, storage, payload))
+        except RateLimited:
+            raise
         except ServiceError as error:
             return session_response(error.payload(), error.status, login_state)
         except StorageUnavailable:
@@ -280,22 +289,38 @@ def create_asgi_app(config=None):
     async def save_annotations(request: Request, sid: str):
         return await session_endpoint(request, save_document_annotations, sid, body_loader=_json_body)
 
-    def authenticate(db, login_state, registering, body):
+    def peer(request):
+        return client_network(request.client.host if request.client else None)
+
+    def take_oauth(budget, network):
+        with database.session() as db:
+            limits.take(db, budget, network)
+
+    def authenticate(db, login_state, registering, network, body):
         if registering:
-            user = accounts.register(db, validated_input(RegisterRequest, body))
+            data = validated_input(RegisterRequest, body)
+            limits.take(db, limits.signup, network)
+            user = accounts.register(db, data)
             db.commit()
         else:
-            user = accounts.authenticate(db, validated_input(LoginRequest, body))
+            data = validated_input(LoginRequest, body)
+            limits.take(db, limits.login_network, network)
+            user = accounts.login_account(db, data.identifier)
+            subject = f"user:{user.id}" if user is not None else f"unrecognized:{data.identifier.casefold()}"
+            limits.take(db, limits.login_account, subject)
+            user = accounts.authenticate(user, data)
         accounts.sign_in(login_state, user.id)
         return {"ok": True, "redirect": "/dashboard"}
 
     @app.post("/api/auth/register")
     async def register(request: Request):
-        return await session_endpoint(request, authenticate, True, body_loader=_json_body, account_required=False)
+        return await session_endpoint(request, authenticate, True, peer(request), body_loader=_json_body,
+                                      account_required=False)
 
     @app.post("/api/auth/login")
     async def login(request: Request):
-        return await session_endpoint(request, authenticate, False, body_loader=_json_body, account_required=False)
+        return await session_endpoint(request, authenticate, False, peer(request), body_loader=_json_body,
+                                      account_required=False)
 
     @app.post("/api/auth/logout")
     async def logout(request: Request):
@@ -313,6 +338,7 @@ def create_asgi_app(config=None):
         if not settings.configured:
             response = Response("Google OAuth is not configured.", status_code=500, media_type="text/plain")
         else:
+            await run_in_threadpool(take_oauth, limits.oauth_start, peer(request))
             response = RedirectResponse(google.authorization_url(settings, login_state), status_code=302)
         return cookies.save(login_state, response)
 
@@ -323,7 +349,10 @@ def create_asgi_app(config=None):
             return rejection
         settings = google.GoogleSettings.from_config(config, str(request.base_url))
         callback = google.consume_callback(login_state, request.query_params)
-        identity = await run_in_threadpool(google.fetch_identity, settings, *callback) if callback else None
+        identity = None
+        if callback and settings.configured:
+            await run_in_threadpool(take_oauth, limits.oauth_callback, peer(request))
+            identity = await run_in_threadpool(google.fetch_identity, settings, *callback)
 
         def resolve():
             with database.session() as db:
@@ -338,7 +367,10 @@ def create_asgi_app(config=None):
     @app.post("/api/auth/update_profile")
     async def update_profile(request: Request):
         def update(db, user, body):
-            accounts.update_profile(user, validated_input(ProfileRequest, body))
+            data = validated_input(ProfileRequest, body)
+            if data.new_password:
+                limits.take(db, limits.password, user.id)
+            accounts.update_profile(user, data)
             db.commit()
             return {"ok": True}
         return await session_endpoint(request, update, body_loader=_json_body)
@@ -419,14 +451,17 @@ def create_asgi_app(config=None):
     async def add_youtube(request: Request, sid: str):
         def submit(db, user, body):
             study = sessions.get_owned(db, user.id, sid)
+            limits.take(db, limits.source, user.id)
             return source_uploads.submit_youtube(database, db, study, uploads, read_json(body), storage=storage)
         return await session_endpoint(request, submit, body_loader=_json_body)
 
     @app.post("/api/session/{sid}/ingestion/{job_id}/retry")
     async def retry_youtube(request: Request, sid: str, job_id: str):
-        return await session_endpoint(request, lambda db, user: source_uploads.retry_youtube(
-            database, db, user.id, sid, job_id, uploads, storage=storage,
-        ))
+        def retry(db, user):
+            job = jobs.get_owned_job(db, user.id, sid, job_id)
+            limits.take(db, limits.source, user.id)
+            return source_uploads.retry_youtube(database, db, job, uploads, storage=storage)
+        return await session_endpoint(request, retry)
 
     @app.api_route("/api/session/{sid}/transcript", methods=["GET", "HEAD"])
     async def transcript(request: Request, sid: str):
@@ -434,13 +469,16 @@ def create_asgi_app(config=None):
             db, sessions.get_owned(db, user.id, sid),
         ), limiter=media_limiter)
 
+    def admit_tutor(db, subject):
+        limits.take(db, limits.tutor, subject)
+
     def tutor_view(route):
         async def handle(request: Request):
             sid = request.path_params["sid"]
             tid = request.path_params.get("tid")
 
             def operate(db, user, body=None):
-                return route.run(db, user, uploads, sid, tid, lambda **options: read_json(body, **options))
+                return route.run(db, user, uploads, sid, tid, lambda **options: read_json(body, **options), admit_tutor)
 
             return await session_endpoint(request, operate, body_loader=_json_body if route.body else None,
                                           generates=route.generates)

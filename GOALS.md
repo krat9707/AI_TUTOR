@@ -58,6 +58,13 @@ Ship an industry-grade AI tutor with a documented architecture, tested learner w
 - The 64-learner rehearsal held 6 active tutor calls and 12 queued, returned 46 retry responses, and accepted a retry after draining. Four ingestion consumers completed all 64 uploads on their first attempt, at about 114 uploads per second while draining. With an 80 ms simulated provider delay, p95 was about 181 ms for study reads, 117 ms for note saves, and 834 ms for upload completion. Peak database usage reached 8 web connections and 4 worker connections. CI runs the 24-learner variant.
 - This baseline uses in-process HTTP, local PostgreSQL, and synthetic text uploads. Staging still needs throughput and latency measurements with ingress, hosted storage, real providers, and representative source sizes before setting production SLOs.
 
+## Shared rate limit evidence
+
+- SQLite and PostgreSQL atomically replenish and consume request budgets for sign-in, sign-up, Google OAuth, password changes, tutor generation, and source imports. Web replicas with a shared database and signing key use the same counters. Operations over budget receive `429` and `Retry-After`.
+- Synthetic verification covered username and email aliases, requests from different client networks, password retries, OAuth, imports across modes, and concurrent requests across two PostgreSQL-backed web instances. The rejected uploads stop before multipart parsing and generation refusals stop before provider calls. Notes and status polling continue. The worker prunes expired counter rows without waiting on locked PostgreSQL rows.
+- The 64-learner capacity rehearsal still completed every synthetic upload on its first attempt, with about 167 ms study-read p95 and 838 ms upload-completion p95 after adding the budget checks.
+- Schema version 6 adds the budget table. Validate live proxy address attribution, limits for shared networks, and provider spend under the staging workload before setting launch budgets.
+
 ## Working agreement
 
 - Work through coherent checkpoints on `axiom-release-readiness`. Group related changes and verify the outcome before committing. The owner authorizes local commits without a separate approval request.

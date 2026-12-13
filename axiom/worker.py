@@ -10,9 +10,11 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from dotenv import load_dotenv
+from sqlalchemy.exc import SQLAlchemyError
 
 from .database import Database, database_url
 from .migrations import assert_current
+from .rate_limits import prune_expired
 from .services import jobs, youtube
 from .services.audio_ingestion import TranscriptionFailed, prepare_audio
 from .services.document_ingestion import InvalidDocument, prepare_document
@@ -172,6 +174,10 @@ def main():
                         sweep_terminal_inputs(database, storage)
                     except StorageUnavailable:
                         log.warning("Staged source reconciliation deferred")
+                    try:
+                        prune_expired(database)
+                    except SQLAlchemyError:
+                        log.warning("Request budget cleanup deferred")
                     next_sweep = time.monotonic() + 60
                 if not stopping and not process_once(database, uploads, storage=storage):
                     time.sleep(1)

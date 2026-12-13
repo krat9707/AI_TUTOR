@@ -166,6 +166,7 @@ def main():
             "AXIOM_TRUSTED_HOSTS": ("127.0.0.1:5057",), "UPLOAD_FOLDER": uploads,
             "DATABASE_URL": database_url,
             "AVATAR_FOLDER": str(avatars),
+            "AXIOM_SIGNUP_NETWORK_BURST": 128,
             **storage_config,
         })
         app.add_api_route("/_fixtures/lecture.pdf", fixture_pdf)

@@ -117,9 +117,27 @@ Add `--pgvector` for a comparison against PostgreSQL full-text search and exact 
 
 Local development defaults to `AXIOM_ENV=development`. Production must explicitly set `AXIOM_ENV=production`, a strong stable `SECRET_KEY`, comma-separated exact `AXIOM_TRUSTED_HOSTS` and HTTPS ingress. If Google sign-in is enabled, specify the registered trusted HTTPS `GOOGLE_REDIRECT_URI`. State-changing browser API requests send the page's `X-CSRF-Token` to the same origin. Reload a page after authentication changes to obtain its new token. The controls are preliminary. See the [release gates](GOALS.md) for remaining work.
 
+### Shared request limits
+
+All web replicas with the same database and `SECRET_KEY` share these request budgets. Each budget starts with the configured burst and replenishes evenly over its window. Exhaustion returns HTTP `429` and `Retry-After` in seconds. Login counts requests from the client network and from the account together. A known account's username and email share one budget. Authenticated tutor, password-change, and source-import requests count against the learner's own budget. [HTTP 429](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status/429)
+
+| Setting | Default burst | Window | Applies to |
+| --- | ---: | --- | --- |
+| `AXIOM_LOGIN_NETWORK_BURST` | 120 | 1 minute | Password sign-in per client network |
+| `AXIOM_LOGIN_ACCOUNT_BURST` | 10 | 1 minute | Password sign-in per account or unrecognized identifier |
+| `AXIOM_SIGNUP_NETWORK_BURST` | 30 | 1 hour | Password registration per client network |
+| `AXIOM_OAUTH_NETWORK_BURST` | 60 | 1 minute | Separate Google start and verified-state callback budgets per network |
+| `AXIOM_PASSWORD_BURST` | 6 | 1 minute | Password changes per learner |
+| `AXIOM_TUTOR_REQUEST_BURST` | 24 | 1 minute | Generation requests per learner |
+| `AXIOM_SOURCE_REQUEST_BURST` | 12 | 1 minute | PDF, text, audio, and YouTube imports and retries per learner |
+
+The application uses the client address from ASGI, with IPv4 per address and IPv6 grouped by `/64`. When deploying behind ingress, configure Uvicorn to accept forwarded addresses only from the trusted proxy. The database retains keyed digests and refill times, and the worker deletes expired entries in batches. Reads, notes, and routine progress polling use their existing paths. [Uvicorn trusted proxy settings](https://uvicorn.dev/deployment/)
+
 ### Database configuration
 
 `DATABASE_URL` defaults to the local `instance/axiom.db` SQLite database. Schema upgrades are explicit, versioned, and transactional; starting the web application does not mutate the schema. Use `poetry run python -m axiom.migrations status` to check it. The initial revision adopts compatible existing SQLite schemas without deleting rows; an inconsistent or unrecognized legacy schema is rejected instead of silently repaired. Back up the SQLite database and its uploads before upgrading.
+
+Run `poetry run python -m axiom.migrations upgrade` before restarting the web and worker on this release. Schema version 6 adds the short-lived request budget table. SQLite-to-PostgreSQL transfer continues to copy the learner records and ingestion jobs, and the new database starts with fresh request budgets.
 
 PostgreSQL uses the `postgresql+psycopg://` dialect. Install the locked driver with `poetry install -E postgres`. Production requires PostgreSQL with `sslmode=verify-full`, in addition to the HTTP security configuration. Set `DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, and `DB_POOL_TIMEOUT` to size the per-process connection pool. Budget connections across web and worker processes.
 

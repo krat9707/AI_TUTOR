@@ -47,10 +47,14 @@ def register(db: Session, data: RegisterRequest) -> User:
     return user
 
 
-def authenticate(db: Session, data: LoginRequest) -> User:
-    user = db.scalar(select(User).where(User.username == data.identifier))
+def login_account(db: Session, identifier: str) -> User | None:
+    user = db.scalar(select(User).where(User.username == identifier))
     if user is None:
-        user = db.scalar(select(User).where(User.email == data.identifier.lower()))
+        user = db.scalar(select(User).where(User.email == identifier.lower()))
+    return user
+
+
+def authenticate(user: User | None, data: LoginRequest) -> User:
     if user is None:
         raise ServiceError("Invalid credentials", 401)
     if not user.password:

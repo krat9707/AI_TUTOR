@@ -18,7 +18,7 @@ from uuid import uuid4
 
 import httpx
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import literal, select
 from werkzeug.security import generate_password_hash
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -29,6 +29,7 @@ from axiom.database import Database, database_url
 from axiom.migrations import LATEST_VERSION, schema_version, upgrade_database
 from axiom.migrations.transfer import copy_sqlite
 from axiom.models import IngestionJob, Interaction, StudySession, User, utc_now
+from axiom.rate_limits import _budgets, prune_expired
 from axiom.services import history, jobs
 from axiom.storage import LocalObjectStore, SourceSpool
 from axiom.worker import process_once
@@ -282,6 +283,63 @@ class PostgresTests(unittest.TestCase):
                     self.assertEqual((await client.get(f"{path}/data")).json()["notes"], "Student's own notes")
 
         asyncio.run(overlap_requests())
+
+    def test_tutor_request_budget_is_atomic_across_web_replicas(self):
+        admin = Database(self.url)
+        self.addCleanup(admin.close)
+        with admin.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+            connection.exec_driver_sql("CREATE DATABASE request_budget_fixture")
+        configuration = {"TESTING": True, "SECRET_KEY": "request-budget-fixture",
+                         "DATABASE_URL": str(self.url.set(database="request_budget_fixture")),
+                         "AVATAR_FOLDER": str(self.directory / "rate-avatars"), "AXIOM_TUTOR_CONCURRENCY": 16,
+                         "AXIOM_TUTOR_REQUEST_BURST": 5}
+        first, second = [create_app({**configuration, "UPLOAD_FOLDER": str(self.directory / label)})
+                         for label in ("rate-first", "rate-second")]
+        for app in (first, second):
+            self.addCleanup(app.state.database.close)
+        database = first.state.database
+        with database.transaction() as session:
+            owned = [StudySession(topic="Fixture lesson", user=User(username=f"fixture-{i}",
+                        email=f"fixture-{i}@example.test", password="fixture-only")) for i in range(2)]
+            session.add_all(owned)
+            session.flush()
+            credentials = []
+            for study in owned:
+                token = first.state.cookies.serializer.dumps({"user_id": study.user_id, "csrf_token": "test-token"})
+                credentials.append((f"/api/session/{study.sid}", {"Cookie": f"session={token}", "X-CSRF-Token": "test-token"}))
+
+        async def race():
+            async with (
+                httpx.AsyncClient(transport=httpx.ASGITransport(app=first), base_url="http://localhost") as a,
+                httpx.AsyncClient(transport=httpx.ASGITransport(app=second), base_url="http://localhost") as b,
+            ):
+                async def ask(client, question, learner=0):
+                    path, headers = credentials[learner]
+                    return await client.post(f"{path}/tutor", json={"question": question}, headers=headers)
+
+                self.assertEqual((await ask(a, "First replica")).status_code, 200)
+                self.assertEqual((await ask(b, "Second replica")).status_code, 200)
+                outcomes = await asyncio.gather(*(ask((a, b)[i % 2], f"Concurrent fixture {i}") for i in range(10)))
+                self.assertEqual(sorted(response.status_code for response in outcomes), [200] * 3 + [429] * 7)
+                for response in outcomes:
+                    if response.status_code == 429:
+                        self.assertEqual((response.json()["error_code"], response.headers["Retry-After"]), ("rate_limited", "12"))
+                self.assertEqual((await ask(b, "Second learner", learner=1)).status_code, 200)
+                path, headers = credentials[0]
+                self.assertEqual((await b.post(f"{path}/save_notes", headers=headers,
+                                              json={"notes": "Still writable"})).status_code, 200)
+
+        with (patch("axiom.rate_limits._clock_ms", return_value=literal(1_000_000)) as clock,
+              patch.object(StudyAssistantHandler, "get_tutoring", return_value="Fixture response") as provider):
+            asyncio.run(race())
+            self.assertEqual(provider.call_count, 6)
+            with database.session() as session:
+                self.assertEqual(len(session.scalars(select(Interaction.id)).all()), 6)
+            clock.return_value = literal(1_060_000)
+            with database.transaction() as lock_holder:
+                lock_holder.execute(select(_budgets).order_by(_budgets.c.next_at_ms).limit(1).with_for_update())
+                self.assertEqual(prune_expired(second.state.database), 1)
+            self.assertEqual(prune_expired(database), 1)
 
 
 def main():
