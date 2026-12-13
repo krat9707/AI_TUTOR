@@ -79,6 +79,10 @@ Ship an industry-grade AI tutor with a documented architecture, tested learner w
 - Schema version 7 stores hashed browser tokens and short-lived Google sign-in attempts in the shared database. Logout revokes the current token. Password changes rotate the current token and revoke the account's other sessions in the same transaction. The worker clears expired records.
 - Synthetic checks exercise copied cookies after logout and password changes, expired browser sessions, isolated PostgreSQL replicas, and concurrent Google callbacks with one provider exchange. The recovery rehearsal rotates the signing key and verifies that a cookie revoked after the backup stays invalid after restore. The real Google sign-in and hosted deployment remain staging checks.
 
+## OCR asset download evidence
+
+- PaddleOCR and LlamaParse result assets use credential-free, public-address-pinned HTTPS. Text and figure downloads have byte limits, and figures have a per-job count limit. A deployment can restrict delivery to exact hostnames. Tests cover signed paths, blocked destinations and redirects, size limits, and PaddleOCR text and figures. Real delivery hostnames and response sizes remain staging checks.
+
 ## Tutor evaluation and usage monitoring evidence
 
 - The authenticated tutor evaluation passes 12 synthetic PDF, text, audio, and YouTube questions and rejects all seven negative controls. CI checks evidence in the prompt, required answer facts, known contradictions, and abstention on missing information using predetermined replies.

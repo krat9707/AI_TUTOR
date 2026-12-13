@@ -59,6 +59,8 @@ poetry run python -m axiom.worker
 
 PDF, audio, pasted or uploaded text, and YouTube imports use this worker. The dashboard shows YouTube progress in a bottom toast and opens the study space after extraction succeeds. History can reopen a pending import after a refresh.
 
+OCR result and figure downloads use verified HTTPS connections pinned to public addresses. Set `AXIOM_OCR_ASSET_HOSTS` to the comma-separated delivery hostnames for a deployment that uses an explicit allowlist. Redirects are refused. Each result is limited to 24 MiB, and each job can attempt up to 64 figure downloads of 4 MiB each with a shared 24 MiB figure budget. An unavailable figure can be skipped while retaining extracted text. [OWASP server-side request forgery prevention](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html) · [HTTPCore TLS hostname extension](https://www.encode.io/httpcore/extensions/)
+
 Open Axiom in your browser and create an account to reach the dashboard. [Open the local app](http://127.0.0.1:5000)
 
 ### ASGI runtime

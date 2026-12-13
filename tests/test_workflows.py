@@ -1,3 +1,4 @@
+import base64
 import io
 import json
 import os
@@ -506,6 +507,7 @@ class StudyWorkflowTests(unittest.TestCase):
         source = self.root / "fixture.pdf"
         source.write_bytes(b"synthetic PDF")
         seen = []
+        figure = b"\x89PNG\r\n\x1a\nfixture image"
 
         def respond(request):
             seen.append(request.url.path)
@@ -521,20 +523,24 @@ class StudyWorkflowTests(unittest.TestCase):
                     "state": "done", "resultUrl": {"jsonUrl": "https://assets.example/result.jsonl"},
                 }})
             self.assertNotIn("Authorization", request.headers)
+            self.assertEqual(request.headers["Host"], "assets.example")
+            self.assertEqual(request.extensions["sni_hostname"], "assets.example")
             if request.url.path == "/figure.png":
-                return httpx.Response(200, content=b"image bytes")
+                return httpx.Response(200, content=figure)
             return httpx.Response(200, text=json.dumps({"result": {"layoutParsingResults": [
                 {"markdown": {"text": "Scanned lesson", "images": {
                     "figure.png": "https://assets.example/figure.png",
                 }}},
             ]}}) + "\n")
 
-        client = httpx.Client(transport=httpx.MockTransport(respond))
-        with patch.dict(os.environ, {"PADDLEOCR_ACCESS_TOKEN": "test-token"}), \
-             patch("axiom.ocr.time.sleep"), patch("axiom.ocr.httpx.Client", return_value=client):
+        build_client = httpx.Client
+        address = (None, None, None, "", ("93.184.215.14", 443))
+        with (patch.dict(os.environ, {"PADDLEOCR_ACCESS_TOKEN": "test-token", "AXIOM_OCR_ASSET_HOSTS": "assets.example"}),
+              patch("axiom.ocr.time.sleep"), patch("axiom.ocr_assets.socket.getaddrinfo", return_value=[address]),
+              patch("axiom.ocr.httpx.Client", side_effect=lambda **options: build_client(transport=httpx.MockTransport(respond), **options))):
             parsed = ocr_pdf(str(source))
         self.assertEqual(seen, ["/api/v2/ocr/jobs", "/api/v2/ocr/jobs/test-job",
                                 "/api/v2/ocr/jobs/test-job", "/result.jsonl", "/figure.png"])
         self.assertEqual(parsed["pages"], [{"index": 0, "markdown": "Scanned lesson", "images": [
-            {"id": "figure.png", "image_base64": "aW1hZ2UgYnl0ZXM="},
+            {"id": "figure.png", "image_base64": base64.b64encode(figure).decode()},
         ]}])
