@@ -1,8 +1,8 @@
 [Unit]
-Description=Nightly Axiom staging backup
+Description=Weekly Axiom staging backup
 
 [Timer]
-OnCalendar=*-*-* 22:00:00 UTC
+OnCalendar=Sun *-*-* 22:00:00 UTC
 
 [Install]
 WantedBy=timers.target
