@@ -258,7 +258,7 @@ class CutoverRehearsal(unittest.TestCase):
         }
         if url.password is not None:
             connection["PGPASSWORD"] = url.password
-        for setting in ("sslmode", "sslrootcert"):
+        for setting in ("hostaddr", "sslmode", "sslrootcert"):
             if setting in url.query:
                 connection[f"PG{setting.upper()}"] = url.query[setting]
         subprocess.run([executable, "--no-password", "--dbname", url.database, *options],
