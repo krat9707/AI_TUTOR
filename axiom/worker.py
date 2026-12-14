@@ -53,6 +53,7 @@ def process_once(database: Database, upload_dir: str, job_id: str | None = None,
     heartbeat.start()
     terminal = False
     files = ()
+    stored = []
     try:
         try:
             with ExitStack() as stack:
@@ -73,6 +74,7 @@ def process_once(database: Database, upload_dir: str, job_id: str | None = None,
             # A committed source only references complete objects.
             for name in files:
                 storage.put_file(name, uploads / name)
+                stored.append(name)
         except InvalidDocument as error:
             terminal = jobs.fail(database, work, str(error), False) == "failed"
             return True
@@ -80,7 +82,7 @@ def process_once(database: Database, upload_dir: str, job_id: str | None = None,
             terminal = jobs.fail(database, work, "transcription_failed", True) == "failed"
             return True
         except StorageUnavailable:
-            discard_objects(storage, files)
+            discard_objects(storage, stored)
             terminal = jobs.fail(database, work, "storage_unavailable", True) == "failed"
             return True
         except ServiceError as error:
@@ -89,7 +91,7 @@ def process_once(database: Database, upload_dir: str, job_id: str | None = None,
             return True
         except Exception:
             log.warning("Source processing failed; retrying within job budget")
-            discard_objects(storage, files)
+            discard_objects(storage, stored)
             code = {"audio": "audio_processing_failed", "youtube": "youtube_provider_unavailable"}.get(
                 kind, "processing_failed",
             )
@@ -164,7 +166,7 @@ def main():
         if os.getenv("AXIOM_PROVIDER_EVENTS", "1") == "1":
             enable_provider_events()
         Path(uploads).mkdir(parents=True, exist_ok=True)
-        storage = make_storage(uploads, storage_options())
+        storage = make_storage(uploads, storage_options(), database=database)
         if args.once:
             process_once(database, uploads, storage=storage)
             sweep_terminal_inputs(database, storage)

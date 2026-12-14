@@ -245,15 +245,15 @@ By default, both processes use the same `AXIOM_UPLOAD_DIR`, which defaults to `u
 2. Configure `AXIOM_S3_BUCKET`, `AXIOM_S3_PREFIX`, and `AWS_DEFAULT_REGION` on both. Set `AXIOM_S3_ENDPOINT_URL` for a compatible service with a custom endpoint. Give each deployment its own prefix.
 3. Use workload credentials with object read, write, and delete access under that prefix and bucket listing scoped to the prefix. Keep the bucket private. Axiom authorizes PDF and audio requests before streaming them through its existing media URLs. [S3 permissions](https://docs.aws.amazon.com/service-authorization/latest/reference/list_s3.html) · [S3 Block Public Access](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html)
 
-Before switching to an S3-compatible provider, verify that `PutObject` with `If-None-Match: *` succeeds on a new key and rejects a second write to that key. Backblaze B2 returned HTTP 501 for this operation in staging. On a single host, use a private persistent upload directory mounted into the web and worker containers and clear `AXIOM_S3_BUCKET` on both to use local storage. [S3 conditional writes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html)
+By default Axiom uses `PutObject` with `If-None-Match: *` to reject writes to existing keys. Backblaze B2 returned HTTP 501 for this operation in staging. For B2, set `AXIOM_S3_WRITE_MODE=postgresql` on web, workers, and media transfer commands. This mode locks each object key in PostgreSQL, checks whether the object already exists, and uses ordinary `PutObject` for new keys. Give the application its own private bucket prefix and route every writer for that prefix through the same PostgreSQL database. Direct bucket writes bypass this coordination. Keep backup archives in a separate prefix. [S3 conditional writes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html) · [Backblaze Put Object](https://www.backblaze.com/apidocs/s3-put-object)
 
-Run the bucket preflight against the candidate credentials and prefix. It checks conditional writes, scoped listing, file integrity, ranged reads, and deletion using one temporary object under `.preflight/`. The command works without a database connection.
+Run the bucket preflight against the candidate credentials, prefix, and write mode. It checks duplicate rejection, scoped listing, file integrity, ranged reads, and deletion using one temporary object under `.preflight/`. The PostgreSQL mode requires the same database connection used by web and workers.
 
 ```sh
 poetry run python -m axiom.storage_transfer --check-bucket
 ```
 
-For a local-to-bucket cutover, pause web writes and stop workers before copying. With the current database and destination bucket configured, run:
+For a local-to-bucket cutover, pause web writes and stop workers before copying. Keep the source directory and mount it read-only into the transfer container. With the current database and destination bucket configured, run:
 
 ```sh
 poetry run python -m axiom.storage_transfer --source /path/to/current/uploads
@@ -295,7 +295,7 @@ poetry install -E postgres -E s3 --with storage-test
 poetry run python scripts/rehearse_cutover.py
 ```
 
-The rehearsal creates a temporary PostgreSQL cluster and uses synthetic learner data. The default mode uses an in-process S3 emulator. Use `--media-backend local` for the current Azure layout, where web and worker share one persistent media directory and the database role selects its own schema. That mode needs only the `postgres` extra. Both modes test rollback before writes, restore of work saved after cutover, and recovery after an interrupted worker's lease expires.
+The rehearsal creates a temporary PostgreSQL cluster and uses synthetic learner data. The default mode uses an in-process S3 emulator. Use `--media-backend local` for the shared-disk fallback, where web and worker share one persistent media directory and the database role selects its own schema. That mode needs only the `postgres` extra. Both modes test rollback before writes, restore of work saved after cutover, and recovery after an interrupted worker's lease expires.
 
 To rehearse against hosted PostgreSQL, have the database administrator create two empty databases owned by the rehearsal role, `axiom_rehearsal_source` and `axiom_rehearsal_restore`. Run the rehearsal from a host with access to PostgreSQL and a matching PostgreSQL client major version. Use a trusted CA and `sslmode=verify-full`. Give the script the source URL on standard input from a private file. It rejects other database names and checks that both databases are empty before seeding either one. The hosted databases retain the synthetic data for inspection.
 

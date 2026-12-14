@@ -81,7 +81,7 @@ class SharedStorageTests(unittest.TestCase):
                 put_file(key, source)
 
             with patch.object(store, "put_file", side_effect=overwrite):
-                with self.assertRaisesRegex(RuntimeError, "did not reject a conditional write"):
+                with self.assertRaisesRegex(RuntimeError, "did not reject a write to an existing key"):
                     check_bucket(store)
             self.assertEqual(list(store.listed(".preflight")), [])
 

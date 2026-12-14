@@ -11,10 +11,11 @@ import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from importlib.util import find_spec
 from io import BytesIO
 from pathlib import Path
 from threading import Barrier, Event
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
@@ -33,9 +34,10 @@ from axiom.migrations import LATEST_VERSION, schema_version, upgrade_database
 from axiom.migrations.transfer import copy_sqlite
 from axiom.models import IngestionJob, Interaction, StudySession, User, utc_now
 from axiom.rate_limits import _budgets, prune_expired
+from axiom.s3_storage import S3ObjectStore
 from axiom.services import history, jobs
 from axiom.services.auth_sessions import issue
-from axiom.storage import LocalObjectStore, SourceSpool
+from axiom.storage import LocalObjectStore, SourceSpool, StorageUnavailable
 from axiom.worker import process_once
 from scripts.media_fixture import wav_fixture
 from scripts.postgres_fixture import temporary_postgres
@@ -46,6 +48,52 @@ class PostgresTests(unittest.TestCase):
         super().__init__(method)
         self.directory = directory
         self.url = url
+
+    @unittest.skipUnless(find_spec("boto3"), "Install the S3 extra")
+    def test_bucket_writers_share_a_postgres_lock_and_preserve_the_first_bytes(self):
+        from botocore.exceptions import ClientError
+
+        source = self.directory / "bucket-lock-source"
+        source.write_bytes(b"original")
+        replacement = self.directory / "bucket-lock-replacement"
+        replacement.write_bytes(b"replacement")
+        writing, release = Event(), Event()
+        contents = {}
+
+        def head_object(*, Bucket, Key):
+            if Key not in contents:
+                raise ClientError({"Error": {"Code": "404"}}, "HeadObject")
+            return {"ContentLength": len(contents[Key]), "LastModified": utc_now()}
+
+        def put_object(*, Bucket, Key, Body, ContentLength):
+            writing.set()
+            if not release.wait(5):
+                raise AssertionError("Test did not release the writer")
+            contents[Key] = Body.read()
+            self.assertEqual(len(contents[Key]), ContentLength)
+
+        client = Mock()
+        client.head_object.side_effect = head_object
+        client.put_object.side_effect = put_object
+        stores = []
+        for _ in range(2):
+            database = Database(self.url)
+            self.addCleanup(database.close)
+            stores.append(S3ObjectStore("fixture", prefix="media", client=client, write_engine=database.engine))
+        first, second = stores
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            pending = executor.submit(first.put_file, "document", source)
+            try:
+                self.assertTrue(writing.wait(5))
+                with self.assertRaises(StorageUnavailable):
+                    second.put_file("document", replacement)
+            finally:
+                release.set()
+            pending.result()
+        with self.assertRaises(FileExistsError):
+            second.put_file("document", replacement)
+        self.assertEqual(contents, {"media/document": b"original"})
+        self.assertEqual(client.put_object.call_count, 1)
 
     def test_transfer_and_reopen(self):
         source_path = self.directory / "source.db"

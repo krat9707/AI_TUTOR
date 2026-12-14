@@ -1,5 +1,10 @@
 """S3-compatible implementation of Axiom's private object store."""
 
+import hashlib
+
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
+
 from .storage import ObjectInfo, StorageUnavailable, _key
 
 
@@ -25,7 +30,7 @@ class _ObjectBody:
 
 
 class S3ObjectStore:
-    def __init__(self, bucket, *, prefix, endpoint_url=None, client=None):
+    def __init__(self, bucket, *, prefix, endpoint_url=None, client=None, write_engine=None):
         try:
             import boto3
             from botocore.config import Config
@@ -34,6 +39,9 @@ class S3ObjectStore:
             raise RuntimeError("Install the S3 extra with poetry install -E s3") from None
         self.bucket = bucket
         self.prefix = _key(prefix.strip("/")) + "/"
+        if write_engine is not None and write_engine.dialect.name != "postgresql":
+            raise RuntimeError("PostgreSQL-coordinated bucket writes require PostgreSQL")
+        self.write_engine = write_engine
         self._client_errors = (BotoCoreError, ClientError)
         self.client = client if client is not None else boto3.client(
             "s3", endpoint_url=endpoint_url, config=Config(
@@ -61,9 +69,34 @@ class S3ObjectStore:
         return None
 
     def put_file(self, key, source):
+        if self.write_engine is not None:
+            self._put_with_database_lock(key, source)
+            return
         with source.open("rb") as body:
             self._call(self.client.put_object, **self._location(key), Body=body,
                        ContentLength=source.stat().st_size, IfNoneMatch="*")
+
+    def _put_with_database_lock(self, key, source):
+        # Every writer for this bucket prefix must share the same PostgreSQL database.
+        object_key = self._location(key)["Key"]
+        identity = f"axiom:bucket-write:{self.bucket}/{object_key}".encode()
+        lock_id = int.from_bytes(hashlib.sha256(identity).digest()[:8], "big", signed=True)
+        try:
+            with self.write_engine.begin() as connection:
+                locked = connection.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": lock_id})
+                if not locked:
+                    raise StorageUnavailable("Another writer is publishing this object")
+                try:
+                    self.stat(key)
+                except FileNotFoundError:
+                    pass
+                else:
+                    raise FileExistsError(object_key)
+                with source.open("rb") as body:
+                    self._call(self.client.put_object, **self._location(key), Body=body,
+                               ContentLength=source.stat().st_size)
+        except SQLAlchemyError:
+            raise StorageUnavailable("Could not coordinate bucket write") from None
 
     def stat(self, key):
         result = self._call(self.client.head_object, **self._location(key))

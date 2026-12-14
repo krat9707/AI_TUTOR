@@ -153,7 +153,7 @@ def main():
         if not config["AXIOM_S3_BUCKET"] and not Path(config["UPLOAD_FOLDER"]).is_dir():
             parser.error("The configured local upload directory does not exist")
         with (closing(open_database(config, prepare_uploads=False)) as database,
-              closing(make_storage(config["UPLOAD_FOLDER"], config)) as storage):
+              closing(make_storage(config["UPLOAD_FOLDER"], config, database=database)) as storage):
             report = audit_storage(database, storage, minimum_age=minimum_age,
                                    delete_limit=args.delete_orphans or 0, show_keys=args.show_keys)
     except (StorageUnavailable, OSError) as error:

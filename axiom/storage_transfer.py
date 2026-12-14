@@ -2,7 +2,7 @@
 
 import argparse
 import hashlib
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -105,13 +105,13 @@ def check_bucket(storage):
             try:
                 storage.put_file(key, original)
             except StorageUnavailable:
-                raise RuntimeError("Bucket rejected the initial conditional write") from None
+                raise RuntimeError("Bucket rejected the initial write") from None
             try:
                 storage.put_file(key, replacement)
             except FileExistsError:
                 pass
             else:
-                raise RuntimeError("Bucket did not reject a conditional write to an existing key")
+                raise RuntimeError("Bucket did not reject a write to an existing key")
             if not any(name == key for name, _ in storage.listed(prefix)):
                 raise RuntimeError("Bucket did not list the preflight object under its prefix")
             info = storage.stat(key)
@@ -139,7 +139,7 @@ def main():
     direction.add_argument("--source", type=Path, help="Copy from this local directory into the configured bucket")
     direction.add_argument("--restore-to", type=Path, help="Copy from the configured bucket into this local directory")
     direction.add_argument("--check-bucket", action="store_true",
-                           help="Write, read, and remove one temporary object without accessing the database")
+                           help="Write, read, and remove one temporary object using the configured write mode")
     args = parser.parse_args()
     if args.source and not args.source.is_dir():
         parser.error("--source must be an existing directory")
@@ -147,17 +147,18 @@ def main():
     if not config["AXIOM_S3_BUCKET"]:
         parser.error("Set AXIOM_S3_BUCKET for the bucket used in the copy")
     with ExitStack() as stack:
-        bucket = make_storage(config["UPLOAD_FOLDER"], config)
+        database = None
+        if not args.check_bucket or config["AXIOM_S3_WRITE_MODE"] == "postgresql":
+            database = stack.enter_context(closing(open_database(config)))
+        bucket = make_storage(config["UPLOAD_FOLDER"], config, database=database)
         stack.callback(bucket.close)
         if args.check_bucket:
             try:
                 check_bucket(bucket)
             except (RuntimeError, OSError, StorageUnavailable) as error:
                 parser.exit(1, f"Bucket compatibility check failed: {error}\n")
-            print("Verified conditional writes, scoped listing, byte ranges, and cleanup in the configured bucket.")
+            print("Verified create-only writes, scoped listing, byte ranges, and cleanup in the configured bucket.")
             return
-        database = open_database(config)
-        stack.callback(database.close)
         if args.source:
             counts = copy_referenced(database, LocalObjectStore(args.source), bucket)
         else:

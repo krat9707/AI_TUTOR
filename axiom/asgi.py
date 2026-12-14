@@ -76,7 +76,7 @@ def create_asgi_app(config=None):
     provider_credentials = ProviderCredentials(config["AXIOM_CREDENTIAL_KEY"])
     database = open_database(config)
     try:
-        storage = make_storage(uploads, config)
+        storage = make_storage(uploads, config, database=database)
     except BaseException:
         database.close()
         raise
