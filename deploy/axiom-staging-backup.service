@@ -1,0 +1,11 @@
+[Unit]
+Description=Encrypted Axiom staging backup to Backblaze B2
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /srv/axiom-staging/backup.sh
+UMask=0077
+TimeoutStartSec=45min
