@@ -16,7 +16,7 @@ from axiom.s3_storage import S3ObjectStore
 from axiom.services import jobs
 from axiom.storage import LocalObjectStore, SourceSpool, StorageUnavailable, make_storage, sweep_terminal_inputs
 from axiom.storage_audit import audit_storage
-from axiom.storage_transfer import check_bucket, copy_referenced
+from axiom.storage_transfer import check_bucket, copy_avatars, copy_referenced
 from axiom.worker import process_once
 from http_fixture import CSRFClient, client_for, make_app, session_cookie
 from scripts.media_fixture import wav_fixture
@@ -40,6 +40,7 @@ class SharedStorageTests(unittest.TestCase):
             "DATABASE_URL": f"sqlite:///{self.root / 'shared.db'}",
             "UPLOAD_FOLDER": str(self.root / "web-cache"),
             "AXIOM_S3_BUCKET": self.bucket, "AXIOM_S3_PREFIX": "cutover", "AXIOM_S3_ENDPOINT_URL": "",
+            "AXIOM_S3_AVATARS": True,
         }
         self.app = make_app(self, self.config)
         self.web = self.enterContext(CSRFClient(self.app, follow_redirects=False))
@@ -94,6 +95,39 @@ class SharedStorageTests(unittest.TestCase):
                                      headers={"Prefer": "respond-async"})
         self.assertEqual(response.status_code, 503)
         self.assertNotIn("storage.example.test", response.text)
+
+    def test_avatars_use_the_bucket_and_replace_the_previous_image(self):
+        first = b"\x89PNG\r\n\x1a\nfirst fixture"
+        second = b"GIF89asecond fixture"
+        with closing(self.storage("cutover/avatars")) as avatars:
+            uploaded = self.web.post("/api/auth/upload_avatar", files={"avatar": ("first.png", first)})
+            self.assertEqual(uploaded.status_code, 200)
+            first_url = uploaded.json()["avatar_url"]
+            first_name = Path(first_url).name
+            with avatars.open(first_name) as body:
+                self.assertEqual(body.read(), first)
+            reader_app = make_app(self, self.config)
+            with CSRFClient(reader_app, follow_redirects=False) as reader:
+                first_response = reader.get(f"/static/{first_url}")
+                self.assertEqual((first_response.status_code, first_response.content), (200, first))
+                head = reader.head(f"/static/{first_url}")
+                self.assertEqual(head.headers["Content-Length"], str(len(first)))
+                self.assertEqual(head.headers["Content-Type"], "image/png")
+
+                replaced = self.web.post("/api/auth/upload_avatar", files={"avatar": ("second.gif", second)})
+                self.assertEqual(replaced.status_code, 200)
+                self.assertEqual(reader.get(f"/static/{first_url}").status_code, 404)
+                second_url = replaced.json()["avatar_url"]
+                self.assertTrue(second_url.startswith("avatars/"))
+                fetched = reader.get(f"/static/{second_url}")
+                self.assertEqual((fetched.status_code, fetched.content), (200, second))
+                self.assertEqual(fetched.headers["Content-Type"], "image/gif")
+                self.assertEqual(reader.get("/static/avatars/not-an-avatar.html").status_code, 404)
+                archive = LocalObjectStore(self.root / "avatar-backup")
+                self.assertEqual(copy_avatars(self.worker, avatars, archive), 1)
+                self.assertEqual(archive.local_path(Path(second_url).name).read_bytes(), second)
+            with self.assertRaises(FileNotFoundError):
+                avatars.stat(first_name)
 
     def test_web_worker_and_reader_share_private_media_across_directories(self):
         pdf = b"%PDF-1.7\nsynthetic handout"

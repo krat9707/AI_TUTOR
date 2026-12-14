@@ -46,6 +46,7 @@ def settings(overrides=None):
         "AXIOM_SOURCE_REQUEST_BURST": int(os.getenv("AXIOM_SOURCE_REQUEST_BURST", "12")),
         "UPLOAD_FOLDER": os.getenv("AXIOM_UPLOAD_DIR") or str(ROOT / "uploads"),
         "AVATAR_FOLDER": os.getenv("AXIOM_AVATAR_DIR") or str(ROOT / "static" / "avatars"),
+        "AXIOM_S3_AVATARS": os.getenv("AXIOM_S3_AVATARS") == "1",
         "MAX_CONTENT_LENGTH": 32 * 1024 * 1024,
         "TESTING": False,
         **storage_options(),

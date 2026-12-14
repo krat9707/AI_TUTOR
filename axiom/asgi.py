@@ -29,7 +29,7 @@ from .services import accounts, auth_sessions, documents, google_login as google
 from .services.errors import ServiceError
 from .services.ingestion_admission import IngestionAdmission
 from .services.provider_credentials import ProviderCredentials
-from .storage import MAX_DOCUMENT_BYTES, StorageUnavailable, make_storage
+from .storage import MAX_DOCUMENT_BYTES, LocalObjectStore, StorageUnavailable, make_storage
 from .tutor_capacity import TutorBusy, TutorCapacity
 from .tutor_routes import TUTOR_ROUTES
 from .upload_form import limited_body, multipart_form
@@ -62,7 +62,9 @@ def create_asgi_app(config=None):
     max_body_size = config["MAX_CONTENT_LENGTH"]
     uploads = config["UPLOAD_FOLDER"]
     avatars = config["AVATAR_FOLDER"]
-    Path(avatars).mkdir(parents=True, exist_ok=True)
+    remote_avatars = bool(config["AXIOM_S3_BUCKET"] and config["AXIOM_S3_AVATARS"])
+    if not remote_avatars:
+        Path(avatars).mkdir(parents=True, exist_ok=True)
     tutor_capacity = TutorCapacity(config["AXIOM_TUTOR_CONCURRENCY"], config["AXIOM_TUTOR_QUEUE_SIZE"],
                                    config["AXIOM_TUTOR_QUEUE_WAIT_SECONDS"])
     limits = RequestRateLimits(config)
@@ -77,6 +79,12 @@ def create_asgi_app(config=None):
     database = open_database(config)
     try:
         storage = make_storage(uploads, config, database=database)
+        try:
+            avatar_storage = (make_storage(avatars, config, database=database, namespace="avatars")
+                              if remote_avatars else LocalObjectStore(avatars))
+        except BaseException:
+            storage.close()
+            raise
     except BaseException:
         database.close()
         raise
@@ -87,7 +95,10 @@ def create_asgi_app(config=None):
             yield
         finally:
             try:
-                await run_in_threadpool(storage.close)
+                try:
+                    await run_in_threadpool(avatar_storage.close)
+                finally:
+                    await run_in_threadpool(storage.close)
             finally:
                 await run_in_threadpool(database.close)
 
@@ -396,7 +407,7 @@ def create_asgi_app(config=None):
             uploaded = _uploaded_file(form, "avatar")
             if uploaded is None:
                 raise ServiceError("No file provided")
-            url = accounts.save_avatar(db, user, avatars, uploaded.filename, uploaded.file)
+            url = accounts.save_avatar(db, user, avatar_storage, uploaded.filename, uploaded.file)
             return {"ok": True, "avatar_url": url}
         return await session_endpoint(request, save, upload_max=accounts.AVATAR_LIMIT)
 
@@ -505,6 +516,16 @@ def create_asgi_app(config=None):
         app.add_api_route(route.path, tutor_view(route), methods=methods, name=route.endpoint)
 
     register_pages(app, database, cookies)
-    app.mount("/static/avatars", StaticFiles(directory=avatars), name="avatars")
+    if remote_avatars:
+        @app.api_route("/static/avatars/{name}", methods=["GET", "HEAD"], name="avatars")
+        def read_avatar(request: Request, name: str):
+            try:
+                return media_response(request, avatar_storage, accounts.avatar_media(name))
+            except ServiceError as error:
+                return Response(status_code=error.status)
+            except StorageUnavailable:
+                return Response(status_code=503)
+    else:
+        app.mount("/static/avatars", StaticFiles(directory=avatars), name="avatars")
     app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
     return app

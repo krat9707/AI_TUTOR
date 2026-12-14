@@ -226,7 +226,7 @@ def storage_options():
             for name in ("AXIOM_S3_BUCKET", "AXIOM_S3_PREFIX", "AXIOM_S3_ENDPOINT_URL", "AXIOM_S3_WRITE_MODE")}
 
 
-def make_storage(uploads, config, *, database=None):
+def make_storage(uploads, config, *, database=None, namespace=None):
     if bucket := config.get("AXIOM_S3_BUCKET"):
         from .s3_storage import S3ObjectStore
 
@@ -235,7 +235,10 @@ def make_storage(uploads, config, *, database=None):
             raise RuntimeError("AXIOM_S3_WRITE_MODE must be conditional or postgresql")
         if mode == "postgresql" and database is None:
             raise RuntimeError("PostgreSQL-coordinated bucket writes require a shared database")
-        return S3ObjectStore(bucket, prefix=config.get("AXIOM_S3_PREFIX") or "axiom",
+        prefix = (config.get("AXIOM_S3_PREFIX") or "axiom").strip("/")
+        if namespace:
+            prefix = f"{prefix}/{namespace}"
+        return S3ObjectStore(bucket, prefix=prefix,
                              endpoint_url=config.get("AXIOM_S3_ENDPOINT_URL") or None,
                              write_engine=database.engine if mode == "postgresql" else None)
     return LocalObjectStore(uploads)

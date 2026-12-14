@@ -1,6 +1,8 @@
 """Account and preference operations."""
+import re
 import uuid
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
@@ -10,8 +12,9 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from ..ai.providers import get_model
 from ..models import Interaction, StudySession, User
 from ..schemas import LoginRequest, ProfileRequest, RegisterRequest
-from ..storage import write_bytes_atomically
+from ..storage import discard_objects
 from .errors import ServiceError
+from .media_sources import StoredMedia
 
 
 def lock_account(db: Session, user_id: int) -> User | None:
@@ -94,13 +97,22 @@ def stats(db: Session, user_id):
 
 
 AVATAR_LIMIT = 5 * 1024 * 1024
+_AVATAR_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+                 ".gif": "image/gif", ".webp": "image/webp"}
+_AVATAR_NAME = re.compile(r"[0-9a-f]{32}\.(?:jpe?g|png|gif|webp)")
 
 
-def save_avatar(db: Session, user: User, avatar_dir, filename, stream):
+def avatar_media(name):
+    if not _AVATAR_NAME.fullmatch(name):
+        raise ServiceError("Not found", 404)
+    return StoredMedia(name, _AVATAR_TYPES[Path(name).suffix])
+
+
+def save_avatar(db: Session, user: User, storage, filename, stream):
     extension = Path(filename or "").suffix.lower()
     if not filename:
         raise ServiceError("No file selected")
-    if extension not in {".jpg", ".jpeg", ".png", ".gif", ".webp"}:
+    if extension not in _AVATAR_TYPES:
         raise ServiceError("Only JPG, PNG, GIF, WEBP allowed")
     contents = stream.read(AVATAR_LIMIT + 1)
     if len(contents) > AVATAR_LIMIT:
@@ -114,16 +126,24 @@ def save_avatar(db: Session, user: User, avatar_dir, filename, stream):
     }
     if not signatures[extension]:
         raise ServiceError("Avatar contents do not match the selected image format.", 415)
-    directory = Path(avatar_dir)
-    directory.mkdir(parents=True, exist_ok=True)
+    user_id = user.id
+    db.rollback()
     name = f"{uuid.uuid4().hex}{extension}"
-    old = db.scalar(select(User.avatar_url).where(User.id == user.id).with_for_update())
-    write_bytes_atomically(directory / name, contents)
-    user.avatar_url = f"avatars/{name}"
+    with NamedTemporaryFile() as candidate:
+        candidate.write(contents)
+        candidate.flush()
+        storage.put_file(name, Path(candidate.name))
+    account = lock_account(db, user_id)
+    if account is None:
+        db.rollback()
+        discard_objects(storage, (name,))
+        raise ServiceError("Not authenticated", 401)
+    old = account.avatar_url or ""
+    url = f"avatars/{name}"
+    account.avatar_url = url
+    # An uncertain commit may have published the new avatar. Preserve it in that case.
     db.commit()
-    if old and old.startswith("avatars/") and old == f"avatars/{Path(old).name}":
-        try:
-            (directory / Path(old).name).unlink(missing_ok=True)
-        except OSError:
-            pass
-    return user.avatar_url
+    previous = old.removeprefix("avatars/")
+    if old.startswith("avatars/") and _AVATAR_NAME.fullmatch(previous):
+        discard_objects(storage, (previous,))
+    return url

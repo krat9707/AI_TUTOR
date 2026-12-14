@@ -259,6 +259,8 @@ For a local-to-bucket cutover, pause web writes and stop workers before copying.
 poetry run python -m axiom.storage_transfer --source /path/to/current/uploads
 ```
 
+Add `--avatars-dir /path/to/current/avatars` to copy and verify referenced uploaded profile photos in the bucket's `avatars/` namespace. Set `AXIOM_S3_AVATARS=1` on web after the copy to serve and replace those photos through the existing `/static/avatars/` URLs. For a backup to local disk, pass `--avatars-dir /path/to/backup/avatars` with `--restore-to` to include the bucket-backed photos. For a disk fallback, restore the paired avatar directory and clear `AXIOM_S3_AVATARS`.
+
 To archive bucket media or prepare local media fallback, point the command at the database and bucket from the same recovery point:
 
 ```sh

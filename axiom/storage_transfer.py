@@ -10,8 +10,10 @@ from uuid import uuid4
 from sqlalchemy import select
 
 from .config import open_database, settings
-from .models import IngestionJob, StudySession
+from .models import IngestionJob, StudySession, User
 from .services import jobs
+from .services.accounts import avatar_media
+from .services.errors import ServiceError
 from .services.media_sources import study_media_references
 from .storage import LocalObjectStore, SourceSpool, StorageUnavailable, make_storage
 
@@ -91,6 +93,21 @@ def copy_referenced(database, source, target):
     return counts
 
 
+def copy_avatars(database, source, target):
+    """Copy referenced avatars alongside a database and study-media snapshot."""
+    with database.session() as db:
+        urls = db.scalars(select(User.avatar_url).where(User.avatar_url.startswith("avatars/"))
+                          .execution_options(yield_per=200))
+        count = 0
+        for url in urls:
+            try:
+                key = avatar_media(url.removeprefix("avatars/")).key
+            except ServiceError:
+                raise RuntimeError("An account has an invalid uploaded avatar reference") from None
+            count += _copy(source, target, key)
+    return count
+
+
 def check_bucket(storage):
     """Verify the operations our media store requires using one disposable key."""
     prefix = f".preflight/{uuid4().hex}"
@@ -140,9 +157,12 @@ def main():
     direction.add_argument("--restore-to", type=Path, help="Copy from the configured bucket into this local directory")
     direction.add_argument("--check-bucket", action="store_true",
                            help="Write, read, and remove one temporary object using the configured write mode")
+    parser.add_argument("--avatars-dir", type=Path, help="Also copy referenced avatars from or to this local directory")
     args = parser.parse_args()
     if args.source and not args.source.is_dir():
         parser.error("--source must be an existing directory")
+    if args.avatars_dir and (args.check_bucket or (args.source and not args.avatars_dir.is_dir())):
+        parser.error("--avatars-dir requires a copy operation and an existing directory when importing")
     config = settings()
     if not config["AXIOM_S3_BUCKET"]:
         parser.error("Set AXIOM_S3_BUCKET for the bucket used in the copy")
@@ -165,6 +185,13 @@ def main():
             args.restore_to.mkdir(parents=True, exist_ok=True, mode=0o700)
             counts = copy_referenced(database, bucket, LocalObjectStore(args.restore_to))
         print(f"Verified {counts['media']} media objects and {counts['staged']} active job inputs.")
+        if args.avatars_dir:
+            remote = stack.enter_context(closing(make_storage(
+                args.avatars_dir, config, database=database, namespace="avatars",
+            )))
+            local = LocalObjectStore(args.avatars_dir)
+            count = copy_avatars(database, local, remote) if args.source else copy_avatars(database, remote, local)
+            print(f"Verified {count} avatars.")
 
 
 if __name__ == "__main__":
