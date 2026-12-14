@@ -297,6 +297,13 @@ poetry run python scripts/rehearse_cutover.py
 
 The rehearsal creates a temporary PostgreSQL cluster and uses synthetic learner data. The default mode uses an in-process S3 emulator. Use `--media-backend local` for the current Azure layout, where web and worker share one persistent media directory and the database role selects its own schema. That mode needs only the `postgres` extra. Both modes test rollback before writes, restore of work saved after cutover, and recovery after an interrupted worker's lease expires.
 
+To rehearse against hosted PostgreSQL, have the database administrator create two empty databases owned by the rehearsal role, `axiom_rehearsal_source` and `axiom_rehearsal_restore`. Run the rehearsal from a host with access to PostgreSQL and a matching PostgreSQL client major version. Use a trusted CA and `sslmode=verify-full`. Give the script the source URL on standard input from a private file. It rejects other database names and checks that both databases are empty before seeding either one. The hosted databases retain the synthetic data for inspection.
+
+```sh
+poetry run python scripts/rehearse_cutover.py --hosted --media-backend local \
+  --recordings 48 --recording-mib 8 < /path/to/private-rehearsal-url
+```
+
 Add synthetic recordings to exercise backup and restore at a larger media volume. The JSON report records the database and schema versions, media bytes and object counts, and elapsed time for import, backup, restore, and workspace verification.
 
 ```sh

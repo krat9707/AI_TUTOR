@@ -1,4 +1,4 @@
-"""Rehearse a database and media cutover with synthetic data and no external services."""
+"""Rehearse a database and media cutover using synthetic data."""
 
 import argparse
 import base64
@@ -16,12 +16,15 @@ import wave
 from contextlib import ExitStack, closing, contextmanager, redirect_stdout
 from datetime import timedelta
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import perf_counter
 from unittest.mock import patch
 
 from httpx import Cookies
 from pypdf import PdfWriter
 from sqlalchemy import select
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
@@ -44,6 +47,8 @@ from scripts.postgres_fixture import temporary_postgres
 OWNER = {"username": "learner", "email": "learner@example.test", "password": "fixture-password"}
 SECRET = "cutover-rehearsal-signing-key"
 RECOVERY_SECRET = "recovery-rehearsal-signing-key"
+HOSTED_SOURCE = "axiom_rehearsal_source"
+HOSTED_RESTORE = "axiom_rehearsal_restore"
 THREAD = "cutover-fixture-thread"
 SUMMARY = "The lesson **summary**."
 TUTOR_REPLY = "Try an **inverse operation**."
@@ -70,10 +75,11 @@ def deny_network(*args, **kwargs):
 
 
 class CutoverRehearsal(unittest.TestCase):
-    def __init__(self, root, postgres, s3, *, recordings, recording_mib):
+    def __init__(self, root, postgres, s3, *, recordings, recording_mib, hosted=False):
         super().__init__("runTest")
         self.root = root
         self.postgres = postgres
+        self.hosted = hosted
         self.s3 = s3
         self.sqlite_path = root / "original.db"
         self.sqlite = database_url(None, self.sqlite_path)
@@ -104,7 +110,7 @@ class CutoverRehearsal(unittest.TestCase):
     def web(self, url, uploads, avatars, bucket=None, *, signing_key=SECRET):
         app = create_app({
             "AXIOM_ENV": "development", "TESTING": False, "SECRET_KEY": signing_key,
-            "DATABASE_URL": str(url), "AXIOM_TRUSTED_HOSTS": ("testserver",),
+            "DATABASE_URL": url.render_as_string(hide_password=False), "AXIOM_TRUSTED_HOSTS": ("testserver",),
             "UPLOAD_FOLDER": str(uploads), "AVATAR_FOLDER": str(avatars),
             "AXIOM_S3_BUCKET": "", **(bucket or {}),
         })
@@ -245,8 +251,18 @@ class CutoverRehearsal(unittest.TestCase):
         web.cookies = owner_cookies
 
     def pg_tool(self, executable, url, *options):
-        subprocess.run([executable, "--host", url.query["host"], "--port", url.query["port"],
-                        "--username", url.username, "--dbname", url.database, *options], check=True)
+        connection = {
+            "PGHOST": url.host or url.query["host"],
+            "PGPORT": str(url.port or url.query.get("port", 5432)),
+            "PGUSER": url.username,
+        }
+        if url.password is not None:
+            connection["PGPASSWORD"] = url.password
+        for setting in ("sslmode", "sslrootcert"):
+            if setting in url.query:
+                connection[f"PG{setting.upper()}"] = url.query[setting]
+        subprocess.run([executable, "--no-password", "--dbname", url.database, *options],
+                       check=True, env={**os.environ, **connection})
 
     @contextmanager
     def measure(self, phase):
@@ -280,16 +296,27 @@ class CutoverRehearsal(unittest.TestCase):
     def runTest(self):
         origin = self.enterContext(closing(Database(self.sqlite)))
         primary = self.enterContext(closing(Database(self.postgres)))
+        recovery_url = self.postgres.set(database=HOSTED_RESTORE if self.hosted else "axiom_recovery")
+        if self.hosted:
+            for url in (self.postgres, recovery_url):
+                with closing(Database(url)) as database, database.engine.connect() as connection:
+                    self.assertEqual(connection.exec_driver_sql("SELECT current_database()").scalar_one(), url.database)
+                    self.assertFalse(connection.exec_driver_sql(
+                        "SELECT EXISTS (SELECT FROM information_schema.schemata "
+                        "WHERE schema_name NOT IN ('public', 'information_schema') AND left(schema_name, 3) <> 'pg_') "
+                        "OR EXISTS (SELECT FROM pg_class WHERE relnamespace = 'public'::regnamespace)"
+                    ).scalar_one(), f"Rehearsal database {url.database} must be empty")
         upgrade_database(origin.engine)
+        schema = "public" if self.s3 else self.postgres.username
         if not self.s3:
             # Mirror Azure staging's role-owned schema and default search path.
             with primary.engine.begin() as connection:
-                connection.exec_driver_sql("CREATE SCHEMA axiom_fixture AUTHORIZATION CURRENT_USER")
+                connection.exec_driver_sql("CREATE SCHEMA AUTHORIZATION CURRENT_USER")
         upgrade_database(primary.engine)
         with primary.engine.connect() as connection:
             self.report["postgresql"] = connection.exec_driver_sql("SHOW server_version").scalar_one()
             self.report["database_schema"] = connection.exec_driver_sql("SELECT current_schema()").scalar_one()
-            self.assertEqual(self.report["database_schema"], "public" if self.s3 else "axiom_fixture")
+            self.assertEqual(self.report["database_schema"], schema)
         self.report["schema_version"] = LATEST_VERSION
 
         with self.web(self.sqlite, self.original_uploads, self.original_avatars) as web:
@@ -354,11 +381,11 @@ class CutoverRehearsal(unittest.TestCase):
             self.payload(web.post("/api/auth/logout"))
             self.assertEqual(web.get("/api/user/stats").status_code, 401)
 
-        recovery_url = self.postgres.set(database="axiom_recovery")
         restored = self.enterContext(closing(make_storage(self.root / "restored-web", self.recovery_bucket)))
         with self.measure("restore"):
-            with primary.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
-                connection.exec_driver_sql("CREATE DATABASE axiom_recovery")
+            if not self.hosted:
+                with primary.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+                    connection.exec_driver_sql("CREATE DATABASE axiom_recovery")
             self.pg_tool("pg_restore", recovery_url, "--single-transaction", "--exit-on-error", "--no-owner", "--no-privileges", archive)
             recovered = self.enterContext(closing(Database(recovery_url)))
             self.assertEqual(schema_version(recovered.engine), LATEST_VERSION)
@@ -415,15 +442,25 @@ def main():
     parser.add_argument("--media-backend", choices=("s3", "local"), default="s3",
                         help="Use a simulated private bucket or the Azure-style shared disk and role-owned schema")
     parser.add_argument("--report", type=Path, help="Write measurements and backup counts as JSON after a successful run")
+    parser.add_argument("--hosted", action="store_true", help="Read the dedicated PostgreSQL source URL from stdin")
     args = parser.parse_args()
     if args.recordings < 0 or not 1 <= args.recording_mib <= 25:
         parser.error("Use a nonnegative recording count and a recording size between 1 and 25 MiB")
+    hosted_url = None
+    if args.hosted:
+        try:
+            hosted_url = make_url(sys.stdin.readline().strip())
+        except (ValueError, ArgumentError):
+            parser.error("Supply a PostgreSQL source URL on stdin")
+        if (args.media_backend != "local" or hosted_url.get_backend_name() != "postgresql"
+                or hosted_url.database != HOSTED_SOURCE or not hosted_url.host
+                or hosted_url.query.get("sslmode") != "verify-full"):
+            parser.error(f"Hosted rehearsal requires local media, verified TLS, and the {HOSTED_SOURCE} database")
     environment = {name: value for name, value in os.environ.items()
                    if not name.startswith(("AXIOM_", "AWS_", "DB_", "PG"))}
     environment.update(PYTHON_DOTENV_DISABLED="1", GROQ_API_KEY="fixture-only")
     with (
         patch.dict(os.environ, environment, clear=True),
-        temporary_postgres() as (root, postgres),
         ExitStack() as storage_context,
         patch.object(socket.socket, "connect", deny_network),
         patch.object(socket.socket, "connect_ex", deny_network),
@@ -436,6 +473,11 @@ def main():
         patch("axiom.ai.assistant.StudyAssistantHandler.summarize_content", return_value=SUMMARY),
         patch("axiom.ai.assistant.StudyAssistantHandler.get_tutoring", return_value=TUTOR_REPLY),
     ):
+        if hosted_url is None:
+            root, postgres = storage_context.enter_context(temporary_postgres())
+        else:
+            root = Path(storage_context.enter_context(TemporaryDirectory(prefix="axiom-hosted-rehearsal-")))
+            postgres = hosted_url
         session = None
         if args.media_backend == "s3":
             import boto3
@@ -444,7 +486,8 @@ def main():
             storage_context.enter_context(mock_aws())
             session = boto3.Session(aws_access_key_id="fixture", aws_secret_access_key="fixture", region_name="us-east-1")
             storage_context.enter_context(patch("boto3.client", side_effect=session.client))
-        test = CutoverRehearsal(root, postgres, session, recordings=args.recordings, recording_mib=args.recording_mib)
+        test = CutoverRehearsal(root, postgres, session, recordings=args.recordings,
+                                recording_mib=args.recording_mib, hosted=args.hosted)
         passed = unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([test])).wasSuccessful()
         if passed:
             report = json.dumps(test.report, indent=2)

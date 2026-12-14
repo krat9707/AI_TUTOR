@@ -55,7 +55,7 @@ Ship an industry-grade AI tutor with a documented architecture, tested learner w
 - Azure staging now serves public HTTPS through Caddy, with the Axiom port bound to loopback. The external check verified the certificate, HTTP redirect, security headers, and anonymous entry flow. Two disposable accounts reopened all six workspace types over HTTPS. The worker imported PDF and text, and the observer was denied access to the owner's PDF range request.
 - Live provider checks through public HTTPS verified a Groq tutor reply, Groq transcription and byte-range playback of a synthetic recording, and Supadata transcript extraction for the user's public regression video. They used temporary accounts and workspaces, which were removed after verification.
 - On the Azure VM, Cloudflare and Voyage independently returned valid 1,024-dimensional embeddings and ranked the expected result first on a synthetic question. Cloudflare tutoring and LlamaParse extraction from an image-only PDF passed through the public staging app. The replacement OpenRouter key passed authentication and a formatted tutor reply returned in 3.1 seconds on a retry. Two earlier requests spent roughly 85 and 104 seconds in generation and outlasted the test clients' timeouts. Keep OpenRouter Free latency separate from the Groq baseline.
-- The remaining staging gates include real Google sign-in, retrieval evaluation on representative sources, object storage with verified conditional writes and scoped credentials, and backup and restore timing with representative data.
+- The owner confirmed successful Google sign-in on public Azure staging. The remaining staging gates include retrieval evaluation on representative sources, object storage with verified conditional writes and scoped credentials, and hosted backup and restore timing with representative data.
 
 ## Browser security policy evidence
 
@@ -93,7 +93,7 @@ Ship an industry-grade AI tutor with a documented architecture, tested learner w
 ## Authentication lifecycle evidence
 
 - Schema version 7 stores hashed browser tokens and short-lived Google sign-in attempts in the shared database. Logout revokes the current token. Password changes rotate the current token and revoke the account's other sessions in the same transaction. The worker clears expired records.
-- Synthetic checks exercise copied cookies after logout and password changes, expired browser sessions, isolated PostgreSQL replicas, and concurrent Google callbacks with one provider exchange. The recovery rehearsal rotates the signing key and verifies that a cookie revoked after the backup stays invalid after restore. Google consent and sign-in with real credentials remain staging checks.
+- Synthetic checks exercise copied cookies after logout and password changes, expired browser sessions, isolated PostgreSQL replicas, and concurrent Google callbacks with one provider exchange. The recovery rehearsal rotates the signing key and verifies that a cookie revoked after the backup stays invalid after restore.
 
 ## OCR asset download evidence
 
