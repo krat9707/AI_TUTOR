@@ -14,6 +14,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 from pypdf import PdfWriter
@@ -25,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from axiom.database import Database
-from axiom.models import StudySession
+from axiom.models import StudySession, User
 from scripts.media_fixture import wav_fixture
 from scripts.postgres_fixture import temporary_postgres
 
@@ -46,8 +47,7 @@ def running_process(command, environment, **options):
 
 @contextmanager
 def web_server(socket_fd, origin, environment, cert, key, client):
-    command = [sys.executable, "-m", "uvicorn", "axiom.asgi:create_asgi_app", "--factory", "--fd", str(socket_fd),
-               "--ssl-certfile", cert, "--ssl-keyfile", key, "--no-access-log", "--no-proxy-headers"]
+    command = [sys.executable, "-c", _WEB, str(socket_fd), cert, key]
     with running_process(command, environment, pass_fds=(socket_fd,)) as server:
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline and server.poll() is None:
@@ -96,6 +96,48 @@ with (
 """
 
 
+_WEB = """
+import base64
+import hashlib
+import os
+import sys
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import requests
+import uvicorn
+
+
+def exchange(url, *, data, timeout, allow_redirects):
+    assert url == 'https://oauth2.googleapis.com/token'
+    assert data['client_id'] == os.environ['GOOGLE_CLIENT_ID']
+    assert data['client_secret'] == os.environ['GOOGLE_CLIENT_SECRET']
+    assert data['redirect_uri'] == os.environ['GOOGLE_REDIRECT_URI']
+    assert data['grant_type'] == 'authorization_code'
+    assert not allow_redirects
+    verifier = data['code_verifier'].encode('ascii')
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier).digest()).rstrip(b'=').decode('ascii')
+    assert data['code'] == challenge
+    return SimpleNamespace(status_code=200, json=lambda: {'access_token': 'fixture-google-token'})
+
+
+def profile(url, *, headers, timeout, allow_redirects):
+    assert url == 'https://www.googleapis.com/oauth2/v3/userinfo'
+    assert headers == {'Authorization': 'Bearer fixture-google-token'}
+    assert not allow_redirects
+    return SimpleNamespace(status_code=200, json=lambda: {
+        'sub': 'staging-google-subject', 'email': 'google-learner@example.test',
+        'email_verified': True, 'name': 'Staging Google Learner',
+    })
+
+
+provider = SimpleNamespace(post=exchange, get=profile, RequestException=requests.RequestException)
+with patch('axiom.services.google_login.requests', provider):
+    uvicorn.run('axiom.asgi:create_asgi_app', factory=True, fd=int(sys.argv[1]),
+                ssl_certfile=sys.argv[2], ssl_keyfile=sys.argv[3], access_log=False, proxy_headers=False)
+"""
+
+
 class StagingTest(unittest.TestCase):
     def test_production_https_and_database_tls(self):
         environment = {"PATH": os.environ["PATH"], "LC_ALL": "C", "PYTHON_DOTENV_DISABLED": "1"}
@@ -125,6 +167,7 @@ class StagingTest(unittest.TestCase):
         }
         subprocess.run([sys.executable, "-m", "axiom.migrations", "upgrade"], cwd=ROOT, env=environment, check=True)
         context = ssl.create_default_context(cafile=cert)
+        google = self.enterContext(httpx.Client(verify=context, trust_env=False))
         with httpx.Client(verify=context, trust_env=False) as client:
             with web_server(listener.fileno(), origin, environment, cert, key, client):
                 with self.assertRaises(httpx.ConnectError):
@@ -164,11 +207,27 @@ class StagingTest(unittest.TestCase):
                 with closing(Database(database_url)) as database, database.session() as session:
                     self.assertEqual(session.scalar(select(func.count()).select_from(StudySession)), 0)
 
+                google_start = google.get(origin.join("/auth/google"))
+                self.assertEqual(google_start.status_code, 302)
+                oauth = parse_qs(urlsplit(google_start.headers["Location"]).query)
+                callback = {"state": oauth["state"][0], "code": oauth["code_challenge"][0]}
+                attempt_cookie = google.cookies["session"]
+
         with httpx.Client(verify=context, trust_env=False) as client:
             with web_server(listener.fileno(), origin, environment, cert, key, client):
                 fetched = client.get(avatar_url)
                 self.assertEqual((fetched.status_code, fetched.content), (200, avatar))
                 self.assertEqual(client.get(origin.join("/health/ready")).json(), {"status": "ready"})
+                callback_url = origin.join("/auth/google/callback")
+                signed_in = google.get(callback_url, params=callback)
+                self.assertEqual((signed_in.status_code, signed_in.headers["Location"]), (302, "/dashboard"))
+                self.assertEqual(google.get(origin.join("/api/user/stats")).status_code, 200)
+                replay = client.get(callback_url, params=callback, headers={"Cookie": f"session={attempt_cookie}"})
+                self.assertEqual((replay.status_code, replay.headers["Location"]), (302, "/login"))
+                self.assertEqual(client.get(origin.join("/api/user/stats")).status_code, 401)
+                with closing(Database(database_url)) as database, database.session() as session:
+                    identity = session.scalar(select(User.email).where(User.google_id == "staging-google-subject"))
+                    self.assertEqual(identity, "google-learner@example.test")
 
     def csrf_headers(self, response):
         self.assertEqual(response.status_code, 200)

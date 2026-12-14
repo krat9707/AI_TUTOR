@@ -46,7 +46,7 @@ Ship an industry-grade AI tutor with a documented architecture, tested learner w
 ## Staging deployment evidence
 
 - The same container image packages the ASGI web process, ingestion worker, migration CLI, and frontend. CI includes an image build and runtime check. The staging runbook covers process startup, health probes, ingress, and persistent avatar storage.
-- The loopback staging test uses the production app settings with real HTTPS and PostgreSQL certificate verification. It checks the anonymous ingress flow, Google authorization redirect and cancellation, and avatar persistence across restart.
+- The loopback staging test uses the production app settings with real HTTPS and PostgreSQL certificate verification. It checks anonymous ingress, avatar persistence across restart, and the Google authorization redirect and cancellation. With a simulated Google provider, it verifies PKCE, completes sign-in after a web restart, and rejects a replayed callback.
 - The worker CLI reports ready uploads, retry delays, running jobs, and expired leases from a read-only database snapshot.
 - During a planned worker shutdown, `SIGTERM` lets the current import finish and leaves later uploads queued for the next worker.
 - The single-host staging manifest packages explicit migration, web readiness, and worker shutdown around one image reference. Docker Compose 2.39.4 validated its configuration. The authenticated HTTPS check reopened all six workspaces, ran the separate ingestion worker on PDF, text, audio, and YouTube fixtures, verified range requests and tenant isolation, and removed the temporary spaces. This run used local PostgreSQL over verified TLS, local media, and fixture responses for audio and YouTube.
@@ -93,7 +93,7 @@ Ship an industry-grade AI tutor with a documented architecture, tested learner w
 ## Authentication lifecycle evidence
 
 - Schema version 7 stores hashed browser tokens and short-lived Google sign-in attempts in the shared database. Logout revokes the current token. Password changes rotate the current token and revoke the account's other sessions in the same transaction. The worker clears expired records.
-- Synthetic checks exercise copied cookies after logout and password changes, expired browser sessions, isolated PostgreSQL replicas, and concurrent Google callbacks with one provider exchange. The recovery rehearsal rotates the signing key and verifies that a cookie revoked after the backup stays invalid after restore. The real Google sign-in and hosted deployment remain staging checks.
+- Synthetic checks exercise copied cookies after logout and password changes, expired browser sessions, isolated PostgreSQL replicas, and concurrent Google callbacks with one provider exchange. The recovery rehearsal rotates the signing key and verifies that a cookie revoked after the backup stays invalid after restore. Google consent and sign-in with real credentials remain staging checks.
 
 ## OCR asset download evidence
 
