@@ -5,6 +5,7 @@ import hashlib
 from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 from sqlalchemy import select
 
@@ -12,7 +13,7 @@ from .config import open_database, settings
 from .models import IngestionJob, StudySession
 from .services import jobs
 from .services.media_sources import study_media_references
-from .storage import LocalObjectStore, SourceSpool, make_storage
+from .storage import LocalObjectStore, SourceSpool, StorageUnavailable, make_storage
 
 
 def _digest(stream, size, output=None):
@@ -90,11 +91,55 @@ def copy_referenced(database, source, target):
     return counts
 
 
+def check_bucket(storage):
+    """Verify the operations our media store requires using one disposable key."""
+    prefix = f".preflight/{uuid4().hex}"
+    key = f"{prefix}/object.txt"
+    payload = b"Axiom private media compatibility check."
+    with TemporaryDirectory(prefix="axiom-storage-check-") as directory:
+        original = Path(directory) / "original"
+        replacement = Path(directory) / "replacement"
+        original.write_bytes(payload)
+        replacement.write_bytes(b"A duplicate write must never replace this object.")
+        try:
+            try:
+                storage.put_file(key, original)
+            except StorageUnavailable:
+                raise RuntimeError("Bucket rejected the initial conditional write") from None
+            try:
+                storage.put_file(key, replacement)
+            except FileExistsError:
+                pass
+            else:
+                raise RuntimeError("Bucket did not reject a conditional write to an existing key")
+            if not any(name == key for name, _ in storage.listed(prefix)):
+                raise RuntimeError("Bucket did not list the preflight object under its prefix")
+            info = storage.stat(key)
+            with storage.open(key, etag=info.etag) as source:
+                if info.size != len(payload) or source.read() != payload:
+                    raise RuntimeError("Bucket did not preserve the original object")
+            with storage.open(key, byte_range=(0, 4), etag=info.etag) as source:
+                if source.read() != payload[:5]:
+                    raise RuntimeError("Bucket returned incorrect bytes for a range request")
+        finally:
+            try:
+                storage.delete(key)
+            except StorageUnavailable:
+                raise RuntimeError("Bucket could not clean up its disposable preflight object") from None
+    try:
+        storage.stat(key)
+    except FileNotFoundError:
+        return
+    raise RuntimeError("Bucket still exposes the preflight object after deletion")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     direction = parser.add_mutually_exclusive_group(required=True)
     direction.add_argument("--source", type=Path, help="Copy from this local directory into the configured bucket")
     direction.add_argument("--restore-to", type=Path, help="Copy from the configured bucket into this local directory")
+    direction.add_argument("--check-bucket", action="store_true",
+                           help="Write, read, and remove one temporary object without accessing the database")
     args = parser.parse_args()
     if args.source and not args.source.is_dir():
         parser.error("--source must be an existing directory")
@@ -104,6 +149,13 @@ def main():
     with ExitStack() as stack:
         bucket = make_storage(config["UPLOAD_FOLDER"], config)
         stack.callback(bucket.close)
+        if args.check_bucket:
+            try:
+                check_bucket(bucket)
+            except (RuntimeError, OSError, StorageUnavailable) as error:
+                parser.exit(1, f"Bucket compatibility check failed: {error}\n")
+            print("Verified conditional writes, scoped listing, byte ranges, and cleanup in the configured bucket.")
+            return
         database = open_database(config)
         stack.callback(database.close)
         if args.source:

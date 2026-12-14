@@ -119,16 +119,17 @@ Each source can submit up to four embedding batches at a time. A failed batch st
 
 ### Tutor answer evaluation
 
-CI asks 12 questions through the authenticated tutor endpoint against synthetic PDF, text, audio, and YouTube sources. It checks for required excerpts in the prompt, expected facts in the answer, and acknowledgment when the source lacks the answer. Negative controls check that the rubric rejects known wrong or unsupported replies. The default run uses a disposable database, local retrieval, and predetermined replies with network access blocked.
+CI asks 12 questions through the authenticated tutor endpoint against synthetic PDF, text, audio, and YouTube sources. It checks for required excerpts in the prompt, expected facts in the answer, and acknowledgment when the source lacks the answer. Controls verify that the rubric rejects unsupported replies and accepts answers that correctly distinguish a historical value from the current one. The default run uses a disposable database, local retrieval, and predetermined replies with network access blocked.
 
 ```sh
 poetry run python scripts/evaluate_answers.py --check
+poetry run python scripts/evaluate_answers.py --corpus multi-section --check
 ```
 
-For a live quality sample, opt in with a configured model ID. The same synthetic corpus goes to configured providers and uses their quota. `--show-answers` includes replies for human review. The automated checks cover the facts and contradictions defined in the fixture. Review live replies for accuracy and unsupported claims beyond the rubric.
+The multi-section corpus includes separate lessons, adjacent examples with different numbers, and operational details that compete for retrieval. For a live quality sample, opt in with a configured model ID. The synthetic sources go to configured providers and use their quota. `--show-answers` includes replies for human review. Review live replies for claims beyond the facts and contradictions defined in the rubric.
 
 ```sh
-poetry run python scripts/evaluate_answers.py --live-model groq_qwen --show-answers > answers.json 2> provider-events.log
+poetry run python scripts/evaluate_answers.py --corpus multi-section --live-model groq_qwen --show-answers > answers.json 2> provider-events.log
 ```
 
 ### Provider cooldowns
@@ -246,6 +247,12 @@ By default, both processes use the same `AXIOM_UPLOAD_DIR`, which defaults to `u
 
 Before switching to an S3-compatible provider, verify that `PutObject` with `If-None-Match: *` succeeds on a new key and rejects a second write to that key. Backblaze B2 returned HTTP 501 for this operation in staging. On a single host, use a private persistent upload directory mounted into the web and worker containers and clear `AXIOM_S3_BUCKET` on both to use local storage. [S3 conditional writes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html)
 
+Run the bucket preflight against the candidate credentials and prefix. It checks conditional writes, scoped listing, file integrity, ranged reads, and deletion using one temporary object under `.preflight/`. The command works without a database connection.
+
+```sh
+poetry run python -m axiom.storage_transfer --check-bucket
+```
+
 For a local-to-bucket cutover, pause web writes and stop workers before copying. With the current database and destination bucket configured, run:
 
 ```sh
@@ -288,12 +295,13 @@ poetry install -E postgres -E s3 --with storage-test
 poetry run python scripts/rehearse_cutover.py
 ```
 
-The rehearsal creates a temporary PostgreSQL cluster and uses an in-process S3 emulator with synthetic learner data. It tests rollback before writes, restore of work saved after cutover, and recovery after an interrupted worker's lease expires.
+The rehearsal creates a temporary PostgreSQL cluster and uses synthetic learner data. The default mode uses an in-process S3 emulator. Use `--media-backend local` for the current Azure layout, where web and worker share one persistent media directory and the database role selects its own schema. That mode needs only the `postgres` extra. Both modes test rollback before writes, restore of work saved after cutover, and recovery after an interrupted worker's lease expires.
 
 Add synthetic recordings to exercise backup and restore at a larger media volume. The JSON report records the database and schema versions, media bytes and object counts, and elapsed time for import, backup, restore, and workspace verification.
 
 ```sh
 poetry run python scripts/rehearse_cutover.py --recordings 24 --recording-mib 4 --report recovery-report.json
+poetry run python scripts/rehearse_cutover.py --media-backend local --recordings 48 --recording-mib 8 --report disk-recovery-report.json
 ```
 
 ### Staging deployment

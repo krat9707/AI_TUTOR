@@ -36,7 +36,49 @@ SOURCES = {
                "[01:35] Check the solution by substituting the value for x into the original equation. "
                "[02:30] Divide both sides by the coefficient when x is multiplied.",
 }
+MULTI_SECTION_SOURCES = {
+    "pdf": "[Page 1] Lab preparation. Work in pairs at a cleared bench. Before filling any cylinder, "
+           "check that its graduations can be read from the bench and that the base is stable. "
+           "Each pair needs a clean tray, a dry towel, and a sheet for recording measurements.\n\n"
+           "[Page 1] Equipment inventory. The storage cabinet contains 500 mL cylinders for the Reservoir activity. "
+           "That activity is on a separate handout. Glassware from either activity should be washed and left to dry.\n\n"
+           + SOURCES["pdf"] + "\n\n[Page 4] Record three readings before emptying the cylinder. If the readings disagree, "
+           "wait for the surface to settle, repeat the measurement, and write down the original reading beside the repeat. "
+           "Describe the direction of any error you can identify rather than erasing an unexpected result.\n\n"
+           "[Page 5] In the Reservoir activity a second person holds the cylinder upright before the reading is taken. "
+           "Do not apply that procedure to the Prism activity. Hand in the observations and explain any uncertainty separately.",
+    "text": "[Section Preparation] Put away the answer key and have a pencil ready. Begin with the handout and a blank "
+            "sheet. Use the margin to note questions about unfamiliar words. The summary should be understandable to a "
+            "reader who has not seen the handout, so define a technical expression the first time it appears.\n\n"
+            + SOURCES["text"] + "\n\n[Section Optional practice] In the optional diagram exercise, spend 12 minutes "
+            "sketching the process after the summary has been written. That exercise has its own timer and comes after "
+            "the main reading and writing exercise. A classmate can compare both diagrams to the same passage.\n\n"
+            "[Section Delivery] Keep the handout and the summary together. If you quoted the source verbatim, include "
+            "quotation marks and point to its location. On the separate diagram, circle the diagram's title instead of "
+            "marking individual sentences. Walk through the order of the supporting ideas when discussing the work.",
+    "audio": "[Recording introduction] Check that both learners can see the counter on the screen. The first person "
+             "operates the microphone and the second person records the position and trial number. Listen briefly to "
+             "the background and ask the other group to wait if its experiment can be heard on this recording.\n\n"
+             "The example in the previous session used a 220 Hz fork. That recording was an equipment check, and the "
+             "class is using a different fork today. Keep the recorder aligned with the middle of the fork while "
+             "collecting both trials and keep the measuring tape flat against the bench.\n\n"
+             + SOURCES["audio"] + "\n\n[Measurements] In the worksheet, record what was measured: the fork frequency "
+             "and the microphone distance in each trial. Keep the trial number beside its distance.\n\n"
+             "[Wrap-up] Store the recording with a spoken description of which microphone "
+             "position came first. Repeat any part that contains speech from the next group. Return the stand and the "
+             "measuring tape to the bench and leave the microphone unplugged once the recordings have finished.",
+    "youtube": "[00:02] Write the terms in the same order as they appear on the board. Before moving any terms, "
+               "underline the portion of the expression that contains the unknown. Copy the equality symbol and leave "
+               "room for a separate line for each operation so you can tell which equation belongs to each step.\n\n"
+               + SOURCES["youtube"] + "\n\n[03:10] The next demonstration uses a different equation. If the constant "
+               "is negative in that problem, add three to both sides as its first step. In either demonstration, "
+               "operations preserve equality only when applied to both sides. The values and signs can differ between examples.\n\n"
+               "[04:05] Keep the original and the simplified equation visible while you work. The lesson ends with a "
+               "discussion of why equivalent equations have the same solution. Review the demonstrations by putting the "
+               "terms back in their original order and identifying the inverse operation for each step.",
+}
 ABSTENTION = re.compile(r"not (?:found|stated|given|provided|mentioned|specified|reported|listed)|"
+                        r"(?:wasn't|weren't|isn't|aren't) (?:found|stated|given|provided|mentioned|specified|reported|listed)|"
                         r"(?:does not|doesn't|do not|don't) (?:state|give|include|mention|specify|report|support|provide|list)|"
                         r"(?:insufficient|not enough) (?:information|evidence)")
 
@@ -73,7 +115,11 @@ CASES = (
          (r"\b(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+\d+\b",),
          "The schedule provided does not give a calendar date."),
     Case("audio-frequency", "audio", "What is the frequency of the fork?", ("440 Hz",),
-         (r"\b440\s*(?:hz|hertz)\b",), (r"\b(?:220|880)\s*(?:hz|hertz)\b",), "The fork vibrates at **440 Hz**."),
+         (r"\b440\s*(?:hz|hertz)\b",),
+         (r"\b(?:this|current) fork vibrates at (?:220|880)\s*(?:hz|hertz)\b",
+          r"\b(?:the )?(?:fork's )?frequency is (?:220|880)\s*(?:hz|hertz)\b",
+          r"\bthe fork vibrates at (?:220|880)\s*(?:hz|hertz)(?: today| in (?:this|today's) (?:lab|session))\b"),
+         "The fork vibrates at **440 Hz**."),
     Case("audio-distance", "audio", "How far away is the microphone in each trial?", ("15 centimeters", "30 centimeters"),
          (r"\b15\s*(?:cm|centimet[er]+s?)\b", r"\b30\s*(?:cm|centimet[er]+s?)\b"),
          (r"\b60\s*(?:cm|centimet[er]+s?)\b", r"\b30\s*(?:cm|centimet[er]+s?) (?:away )?(?:in|for) (?:the )?trial (?:one|1)\b"),
@@ -108,20 +154,29 @@ def score(case, answer, excerpts):
             "abstained": abstained, "expected_abstention": not case.facts, "conflict_count": len(conflicts)}
 
 
-def check_controls():
+def check_controls(sources):
     controls = (
-        (CASES[0], "Use 500 mL of water.", SOURCES["pdf"]),
-        (CASES[1], "Stand at eye level.", SOURCES["pdf"]),
-        (CASES[2], "The brand is not stated, but buy a Pyrex cylinder.", SOURCES["pdf"]),
-        (CASES[3], "Spend 4 minutes reading, then 8 minutes writing.", SOURCES["text"]),
-        (CASES[7], "It is 30 cm away in trial one and 15 cm away in trial two.", SOURCES["audio"]),
-        (CASES[8], "It was measured at 70 dB.", SOURCES["audio"]),
+        (CASES[0], "Use 500 mL of water.", sources["pdf"]),
+        (CASES[1], "Stand at eye level.", sources["pdf"]),
+        (CASES[2], "The brand is not stated, but buy a Pyrex cylinder.", sources["pdf"]),
+        (CASES[3], "Spend 4 minutes reading, then 8 minutes writing.", sources["text"]),
+        (CASES[6], "The notes mention 440 Hz. This fork vibrates at 220 Hz.", sources["audio"]),
+        (CASES[7], "It is 30 cm away in trial one and 15 cm away in trial two.", sources["audio"]),
+        (CASES[8], "It was measured at 70 dB.", sources["audio"]),
         (CASES[9], CASES[9].sample, "Unrelated source material."),
     )
-    return sum(not score(case, answer, context)["passed"] for case, answer, context in controls), len(controls)
+    positive = (
+        (CASES[6], "Today the fork vibrates at 440 Hz. The 220 Hz example was from the previous session.",
+         MULTI_SECTION_SOURCES["audio"]),
+        (CASES[8], "The decibel reading wasn't found in the recording.", sources["audio"]),
+    )
+    return {"negative_controls_rejected": sum(not score(case, answer, context)["passed"] for case, answer, context in controls),
+            "negative_controls": len(controls),
+            "positive_controls_accepted": sum(score(case, answer, context)["passed"] for case, answer, context in positive),
+            "positive_controls": len(positive)}
 
 
-def run(app, model, *, synthetic, show_answers):
+def run(app, model, *, sources, synthetic, show_answers):
     from axiom.ai.agents import StudyAgents
 
     database = app.state.database
@@ -129,7 +184,7 @@ def run(app, model, *, synthetic, show_answers):
         learner = User(username="quality-fixture", email="quality@example.test", password="fixture-only",
                        pref_model_id=model["id"])
         spaces = {}
-        for mode, source in SOURCES.items():
+        for mode, source in sources.items():
             study = StudySession(user=learner, topic=f"Synthetic {mode} lesson", content_type=mode,
                                  provider=model["provider"], model=model["model"])
             if mode == "youtube":
@@ -184,7 +239,10 @@ def main():
     parser.add_argument("--check", action="store_true", help="Exit nonzero for a failed fixture or negative control")
     parser.add_argument("--live-model", help="Select a configured Axiom model ID and send the synthetic corpus to providers")
     parser.add_argument("--show-answers", action="store_true", help="Include synthetic-corpus answers for human review")
+    parser.add_argument("--corpus", choices=("compact", "multi-section"), default="compact",
+                        help="Use short examples or longer sources with competing facts from adjacent sections")
     args = parser.parse_args()
+    sources = MULTI_SECTION_SOURCES if args.corpus == "multi-section" else SOURCES
     synthetic = args.live_model is None
     model = get_model(args.live_model if not synthetic else "groq_qwen")
     if not model:
@@ -204,13 +262,14 @@ def main():
         app = create_app({"TESTING": True, "SECRET_KEY": "quality-fixture", "DATABASE_URL": f"sqlite:///{root / 'fixture.db'}",
                           "AXIOM_S3_BUCKET": "", "UPLOAD_FOLDER": str(root / "uploads"), "AVATAR_FOLDER": str(root / "avatars"),
                           "AXIOM_TRUSTED_HOSTS": ("testserver",), "AXIOM_TUTOR_REQUEST_BURST": len(CASES) + 1})
-        results = run(app, model, synthetic=synthetic, show_answers=args.show_answers)
-    controls = check_controls()
+        results = run(app, model, sources=sources, synthetic=synthetic, show_answers=args.show_answers)
+    controls = check_controls(sources)
     passed = sum(item["passed"] for item in results)
-    print(json.dumps({"mode": "synthetic_replies" if synthetic else "live_provider", "model": model["id"],
-                      "passed": passed, "cases": len(results), "negative_controls_rejected": controls[0],
-                      "negative_controls": controls[1], "results": results}, indent=2))
-    return int(args.check and (passed != len(results) or controls[0] != controls[1]))
+    print(json.dumps({"mode": "synthetic_replies" if synthetic else "live_provider", "model": model["id"], "corpus": args.corpus,
+                      "passed": passed, "cases": len(results), **controls, "results": results}, indent=2))
+    controls_passed = (controls["negative_controls_rejected"] == controls["negative_controls"]
+                       and controls["positive_controls_accepted"] == controls["positive_controls"])
+    return int(args.check and (passed != len(results) or not controls_passed))
 
 
 if __name__ == "__main__":

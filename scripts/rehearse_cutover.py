@@ -13,15 +13,13 @@ import subprocess
 import sys
 import unittest
 import wave
-from contextlib import closing, contextmanager, redirect_stdout
+from contextlib import ExitStack, closing, contextmanager, redirect_stdout
 from datetime import timedelta
 from pathlib import Path
 from time import perf_counter
 from unittest.mock import patch
 
-import boto3
 from httpx import Cookies
-from moto import mock_aws
 from pypdf import PdfWriter
 from sqlalchemy import select
 
@@ -81,8 +79,9 @@ class CutoverRehearsal(unittest.TestCase):
         self.sqlite = database_url(None, self.sqlite_path)
         self.original_uploads = root / "original-uploads"
         self.original_avatars = root / "original-avatars"
-        self.live_bucket = self.make_bucket("axiom-rehearsal-live")
-        self.recovery_bucket = self.make_bucket("axiom-rehearsal-restore")
+        self.live_bucket = self.make_bucket("axiom-rehearsal-live") if s3 else {}
+        self.recovery_bucket = self.make_bucket("axiom-rehearsal-restore") if s3 else {}
+        self.live_uploads = root / "web-cache"
         self.session_ids = {}
         self.avatar_bytes = base64.b64decode(PIXEL)
         self.pdf = pdf_fixture()
@@ -93,7 +92,8 @@ class CutoverRehearsal(unittest.TestCase):
         self.new_note = "A note saved after switching to PostgreSQL."
         self.recordings = recordings
         self.recording_mib = recording_mib
-        self.report = {"additional_recordings": recordings, "additional_media_bytes": 0, "phases_seconds": {}}
+        self.report = {"media_backend": "s3" if s3 else "local", "additional_recordings": recordings,
+                       "additional_media_bytes": 0, "phases_seconds": {}}
 
     def make_bucket(self, bucket):
         with closing(self.s3.client("s3")) as s3:
@@ -281,9 +281,15 @@ class CutoverRehearsal(unittest.TestCase):
         origin = self.enterContext(closing(Database(self.sqlite)))
         primary = self.enterContext(closing(Database(self.postgres)))
         upgrade_database(origin.engine)
+        if not self.s3:
+            # Mirror Azure staging's role-owned schema and default search path.
+            with primary.engine.begin() as connection:
+                connection.exec_driver_sql("CREATE SCHEMA axiom_fixture AUTHORIZATION CURRENT_USER")
         upgrade_database(primary.engine)
         with primary.engine.connect() as connection:
             self.report["postgresql"] = connection.exec_driver_sql("SHOW server_version").scalar_one()
+            self.report["database_schema"] = connection.exec_driver_sql("SELECT current_schema()").scalar_one()
+            self.assertEqual(self.report["database_schema"], "public" if self.s3 else "axiom_fixture")
         self.report["schema_version"] = LATEST_VERSION
 
         with self.web(self.sqlite, self.original_uploads, self.original_avatars) as web:
@@ -299,12 +305,12 @@ class CutoverRehearsal(unittest.TestCase):
         with closing(sqlite3.connect(self.sqlite_path)) as source, closing(sqlite3.connect(sqlite_backup)) as backup:
             source.backup(backup)
         original_media = LocalObjectStore(self.original_uploads)
-        live = self.enterContext(closing(make_storage(self.root / "web-cache", self.live_bucket)))
+        live = self.enterContext(closing(make_storage(self.live_uploads, self.live_bucket)))
         with self.measure("import_sqlite_and_media"):
             self.assertEqual(copy_sqlite(sqlite_backup, primary), {"user": 1, "study_session": 6, "interaction": 7, "ingestion_job": 4})
             self.assertEqual(copy_referenced(primary, original_media, live), {"media": 3, "staged": 0})
 
-        with self.web(self.postgres, self.root / "web-cache", self.original_avatars, self.live_bucket) as web:
+        with self.web(self.postgres, self.live_uploads, self.original_avatars, self.live_bucket) as web:
             web.cookies = Cookies(self.owner_cookies)
             self.assertEqual(web.get("/api/user/stats").status_code, 401)
             media_urls = self.check_study_work(web)
@@ -313,14 +319,14 @@ class CutoverRehearsal(unittest.TestCase):
             self.check_study_work(web)
         print("Cutover and pre-write rollback reopened all six modes and verified owner access.", flush=True)
 
-        with self.web(self.postgres, self.root / "web-cache", self.original_avatars, self.live_bucket) as web:
+        with self.web(self.postgres, self.live_uploads, self.original_avatars, self.live_bucket) as web:
             self.sign_in(web)
             self.payload(web.post(f"{self.session_path('topic')}/save_notes", json={"notes": self.new_note}))
             pre_backup_cookies = Cookies(web.cookies)
             self.session_ids["new-audio"] = self.payload(web.post(
                 "/api/session/create", json={"topic": "Post-cutover recording", "content_type": "audio"},
             ))["sid"]
-            worker_dir = self.root / "worker-cache"
+            worker_dir = self.root / "worker-cache" if self.s3 else self.live_uploads
             new_id = self.upload(web, "new-audio", "new.wav", self.new_audio, audio=True)
             self.process(primary, worker_dir, new_id, self.live_bucket)
             self.assertEqual(self.status(web, "new-audio", new_id)["status"], "succeeded")
@@ -343,7 +349,7 @@ class CutoverRehearsal(unittest.TestCase):
             saved_avatars = shutil.copytree(self.original_avatars, backup_dir / "avatars")
         self.report["database_dump_bytes"] = archive.stat().st_size
 
-        with self.web(self.postgres, self.root / "web-cache", self.original_avatars, self.live_bucket) as web:
+        with self.web(self.postgres, self.live_uploads, self.original_avatars, self.live_bucket) as web:
             web.cookies = Cookies(pre_backup_cookies)
             self.payload(web.post("/api/auth/logout"))
             self.assertEqual(web.get("/api/user/stats").status_code, 401)
@@ -356,6 +362,9 @@ class CutoverRehearsal(unittest.TestCase):
             self.pg_tool("pg_restore", recovery_url, "--single-transaction", "--exit-on-error", "--no-owner", "--no-privileges", archive)
             recovered = self.enterContext(closing(Database(recovery_url)))
             self.assertEqual(schema_version(recovered.engine), LATEST_VERSION)
+            with recovered.engine.connect() as connection:
+                self.assertEqual(connection.exec_driver_sql("SELECT current_schema()").scalar_one(),
+                                 self.report["database_schema"])
             self.assertEqual(copy_referenced(recovered, archive_media, restored), expected)
             restored_avatars = shutil.copytree(saved_avatars, self.root / "restored-avatars")
         with self.measure("verify_restored_workspaces"):
@@ -374,14 +383,17 @@ class CutoverRehearsal(unittest.TestCase):
 
         # Keep PostgreSQL after accepting writes. Switch media to a verified local copy during recovery.
         fallback_dir = self.root / "recovered-local-media"
-        arguments = ["storage_transfer", "--restore-to", str(fallback_dir)]
-        config = {"DATABASE_URL": str(recovery_url), "AXIOM_UPLOAD_DIR": str(self.root / "restored-web"),
-                  "AXIOM_ENV": "development", **self.recovery_bucket}
-        transfer_output = io.StringIO()
-        with (patch.object(sys, "argv", arguments), patch.dict(os.environ, config), redirect_stdout(transfer_output)):
-            transfer_media()
-        self.assertIn(f"Verified {expected['media']} media objects and 1 active job inputs.", transfer_output.getvalue())
         fallback = LocalObjectStore(fallback_dir)
+        if self.s3:
+            arguments = ["storage_transfer", "--restore-to", str(fallback_dir)]
+            config = {"DATABASE_URL": str(recovery_url), "AXIOM_UPLOAD_DIR": str(self.root / "restored-web"),
+                      "AXIOM_ENV": "development", **self.recovery_bucket}
+            transfer_output = io.StringIO()
+            with (patch.object(sys, "argv", arguments), patch.dict(os.environ, config), redirect_stdout(transfer_output)):
+                transfer_media()
+            self.assertIn(f"Verified {expected['media']} media objects and 1 active job inputs.", transfer_output.getvalue())
+        else:
+            self.assertEqual(copy_referenced(recovered, restored, fallback), expected)
         with self.web(recovery_url, fallback_dir, restored_avatars, signing_key=RECOVERY_SECRET) as web:
             self.check_study_work(web, after_cutover=True)
             with recovered.transaction() as connection:
@@ -400,6 +412,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--recordings", type=int, default=0, help="Extra synthetic recordings loaded before backup")
     parser.add_argument("--recording-mib", type=int, default=1, help="MiB of WAV data per extra recording")
+    parser.add_argument("--media-backend", choices=("s3", "local"), default="s3",
+                        help="Use a simulated private bucket or the Azure-style shared disk and role-owned schema")
     parser.add_argument("--report", type=Path, help="Write measurements and backup counts as JSON after a successful run")
     args = parser.parse_args()
     if args.recordings < 0 or not 1 <= args.recording_mib <= 25:
@@ -410,7 +424,7 @@ def main():
     with (
         patch.dict(os.environ, environment, clear=True),
         temporary_postgres() as (root, postgres),
-        mock_aws(),
+        ExitStack() as storage_context,
         patch.object(socket.socket, "connect", deny_network),
         patch.object(socket.socket, "connect_ex", deny_network),
         patch("axiom.ai.retrieval.embedding_models", return_value={}),
@@ -422,17 +436,23 @@ def main():
         patch("axiom.ai.assistant.StudyAssistantHandler.summarize_content", return_value=SUMMARY),
         patch("axiom.ai.assistant.StudyAssistantHandler.get_tutoring", return_value=TUTOR_REPLY),
     ):
-        session = boto3.Session(aws_access_key_id="fixture", aws_secret_access_key="fixture", region_name="us-east-1")
-        with patch("boto3.client", side_effect=session.client):
-            test = CutoverRehearsal(root, postgres, session, recordings=args.recordings, recording_mib=args.recording_mib)
-            passed = unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([test])).wasSuccessful()
-            if passed:
-                report = json.dumps(test.report, indent=2)
-                if args.report:
-                    args.report.write_text(report + "\n", encoding="utf-8")
-                else:
-                    print(report)
-            return not passed
+        session = None
+        if args.media_backend == "s3":
+            import boto3
+            from moto import mock_aws
+
+            storage_context.enter_context(mock_aws())
+            session = boto3.Session(aws_access_key_id="fixture", aws_secret_access_key="fixture", region_name="us-east-1")
+            storage_context.enter_context(patch("boto3.client", side_effect=session.client))
+        test = CutoverRehearsal(root, postgres, session, recordings=args.recordings, recording_mib=args.recording_mib)
+        passed = unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([test])).wasSuccessful()
+        if passed:
+            report = json.dumps(test.report, indent=2)
+            if args.report:
+                args.report.write_text(report + "\n", encoding="utf-8")
+            else:
+                print(report)
+        return not passed
 
 
 if __name__ == "__main__":

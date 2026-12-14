@@ -2,6 +2,7 @@
 
 import io
 import unittest
+from contextlib import closing
 from datetime import timedelta
 from importlib.util import find_spec
 from pathlib import Path
@@ -15,7 +16,7 @@ from axiom.s3_storage import S3ObjectStore
 from axiom.services import jobs
 from axiom.storage import LocalObjectStore, SourceSpool, StorageUnavailable, make_storage, sweep_terminal_inputs
 from axiom.storage_audit import audit_storage
-from axiom.storage_transfer import copy_referenced
+from axiom.storage_transfer import check_bucket, copy_referenced
 from axiom.worker import process_once
 from http_fixture import CSRFClient, client_for, make_app, session_cookie
 from scripts.media_fixture import wav_fixture
@@ -67,6 +68,22 @@ class SharedStorageTests(unittest.TestCase):
     def process(self, job_id):
         self.assertTrue(process_once(self.worker, str(self.worker_dir), job_id, storage=self.worker_storage))
         return self.web.get(f"{self.route}/ingestion/{job_id}").json()
+
+    def test_bucket_preflight_requires_conditional_writes_and_cleans_up(self):
+        with closing(self.storage()) as store:
+            check_bucket(store)
+            self.assertEqual(list(store.listed(".preflight")), [])
+
+            put_file = store.put_file
+
+            def overwrite(key, source):
+                store.delete(key)
+                put_file(key, source)
+
+            with patch.object(store, "put_file", side_effect=overwrite):
+                with self.assertRaisesRegex(RuntimeError, "did not reject a conditional write"):
+                    check_bucket(store)
+            self.assertEqual(list(store.listed(".preflight")), [])
 
     def test_closed_storage_connection_returns_retryable_upload_error(self):
         from botocore.exceptions import ConnectionClosedError

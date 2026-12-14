@@ -50,7 +50,9 @@ jobs:
         run: poetry run python scripts/evaluate_retrieval.py --check
 
       - name: Check tutor answers against synthetic sources
-        run: poetry run python scripts/evaluate_answers.py --check
+        run: |
+          poetry run python scripts/evaluate_answers.py --check
+          poetry run python scripts/evaluate_answers.py --corpus multi-section --check
 
       - name: Run JavaScript ingestion tests
         run: node --test tests/test_ingestion_client.mjs
@@ -69,6 +71,7 @@ jobs:
         run: |
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
           poetry run python scripts/rehearse_cutover.py --recordings 4
+          poetry run python scripts/rehearse_cutover.py --media-backend local --recordings 4
 
       - name: Verify production mode over HTTPS and PostgreSQL TLS
         run: |
