@@ -2,7 +2,7 @@
 
 Axiom is an AI study app that brings course materials, tutoring, and practice questions into one workspace. Students can work through a lecture, ask about something they didn’t understand, and test themselves on the same material.
 
-**Live demo** · _Hosted link coming soon_
+**Live demo** · https://axiom-staging.centralindia.cloudapp.azure.com/
 
 ## Project goal
 
