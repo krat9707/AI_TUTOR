@@ -6,9 +6,9 @@ Axiom is an AI study app that brings course materials, tutoring, and practice qu
 
 ## Project goal
 
-Deliver an industry-grade AI tutor with implementation specifications and verified release criteria. Preserve the six learner workflows and access to saved work. Improve the application and replace legacy implementations as better architecture becomes available. [Project goals and release gates](GOALS.md)
+Deliver an industry-grade AI tutor with implementation specifications and verified release criteria. Preserve the six learner workflows and access to saved work. Improve the application and replace legacy implementations as better architecture becomes available.
 
-The frontend work adds a responsive React and TypeScript study workspace built with Vite, with accessible motion, same-origin APIs and a reversible migration for each page. Its acceptance criteria include keyboard and touch use, reduced motion, fresh and reopened sessions, and browser parity across all six modes. [Frontend research and implementation plan](FRONTEND_PLAN.md)
+The frontend work adds a responsive React and TypeScript study workspace built with Vite, with accessible motion, same-origin APIs and a reversible migration for each page. Its acceptance criteria include keyboard and touch use, reduced motion, fresh and reopened sessions, and browser parity across all six modes.
 
 ## Axiom in action
 
